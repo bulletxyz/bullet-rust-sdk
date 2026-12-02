@@ -1,6 +1,6 @@
 [package]
 name = "bullet-rust-sdk"
-version = "0.0.50"
+version = "0.0.51"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/bulletxyz/bullet-rust-sdk"
@@ -18,7 +18,7 @@ all-features = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-bullet-exchange-interface = { version = "=0.16.5", features = ["schema"] }
+bullet-exchange-interface = { version = "=0.17.0", features = ["schema"] }
 bullet-ws-interface = "0.2"
 
 
@@ -40,7 +40,7 @@ hex = "0.4"
 base64 = "0.23"
 sha2 = "0.11"
 
-# WebSocket (works on both native and WASM)
+# WebSocket in the browser; its `CloseCode` and error stay public on native too.
 reqwest-websocket = { version = "0.6", features = ["json"] }
 tracing = "0.1.41"
 
@@ -52,6 +52,8 @@ bon = "3.9.0"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 futures-timer = "3"
 tokio = { version = "1", features = ["sync", "rt", "macros", "time"] }
+# Native WebSocket: tungstenite (behind reqwest-websocket) can't negotiate permessage-deflate.
+yawc = { version = "0.5", default-features = false, features = ["reqwest", "zlib"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 futures-timer = { version = "3", features = ["wasm-bindgen"] }
@@ -69,9 +71,13 @@ syn = { version = "3.0", features = ["full", "extra-traits"] }
 prettyplease = "0.3"
 
 [dev-dependencies]
-tokio = { version = "=1.53.3", features = ["rt", "macros", "io-std", "io-util"] }
+tokio = { version = "=1.53.3", features = ["rt", "macros", "io-std", "io-util", "net"] }
 tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
 wiremock = "=0.6.5"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio"] }
+yawc = { version = "=0.5.0", default-features = false, features = ["axum", "reqwest", "zlib"] }
 
 [features]
 default = []

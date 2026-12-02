@@ -19,7 +19,7 @@ import {
   Account, AccountAsset, AccountConfig, AccountPosition,
   Asset, Balance,
   BinanceOrder, Bracket, LeverageBracket,
-  BorrowLendPoolResponse, InsuranceAsset, InsuranceBalance,
+  BorrowLendPoolResponse,
   ChainInfo, Delegate, ModuleRef, RateLimit, RateParams, RollupConstants,
   DispatchQuoteResponse, ExchangeInfo, FundingRate, OrderBook,
   PingResponse, PriceTicker, TradingSymbol, Ticker24hr, TimeResponse, Trade,
@@ -62,7 +62,7 @@ describe('progenitor type wrappers are exported', () => {
     'Account', 'AccountAsset', 'AccountConfig', 'AccountPosition',
     'Asset', 'Balance',
     'BinanceOrder', 'Bracket', 'LeverageBracket',
-    'BorrowLendPoolResponse', 'InsuranceAsset', 'InsuranceBalance',
+    'BorrowLendPoolResponse',
     'ChainInfo', 'Delegate', 'ModuleRef', 'RateLimit', 'RateParams', 'RollupConstants',
     'DispatchQuoteResponse',
     'ExchangeInfo', 'FundingRate', 'OrderBook',
@@ -74,7 +74,7 @@ describe('progenitor type wrappers are exported', () => {
     Account, AccountAsset, AccountConfig, AccountPosition,
     Asset, Balance,
     BinanceOrder, Bracket, LeverageBracket,
-    BorrowLendPoolResponse, InsuranceAsset, InsuranceBalance,
+    BorrowLendPoolResponse,
     ChainInfo, Delegate, ModuleRef, RateLimit, RateParams, RollupConstants,
     DispatchQuoteResponse,
     ExchangeInfo, FundingRate, OrderBook,
@@ -171,7 +171,7 @@ describe('client methods exist', () => {
     'accountInfo', 'accountBalance', 'accountConfig',
     'commissionRate', 'symbolConfig', 'rateLimitOrder',
     'queryOpenOrder', 'queryOpenOrders', 'leverageBracket',
-    'insuranceBalance', 'borrowLendPools',
+    'borrowLendPools',
     'constants', 'schema', 'submitTx', 'submitDegenTx',
     'submitSolanaOffchainTx', 'submitSolanaOffchainDegenTx',
   ];
@@ -309,28 +309,6 @@ describe('struct getters via live API', () => {
     expect(typeof c.addressPrefix).toBe('string');
     expect(typeof c.gasTokenId).toBe('string');
     expect(typeof c.hyperlaneDomain).toBe('bigint');
-  });
-
-  test('insuranceBalance returns InsuranceBalance[] with nested assets', async () => {
-    // Note: the API may return a different shape than the schema declares.
-    // We just verify the call doesn't crash and returns something.
-    try {
-      const balances = await client.insuranceBalance();
-      expect(Array.isArray(balances)).toBe(true);
-      if (balances.length > 0) {
-        const b = balances[0];
-        expect(Array.isArray(b.assets)).toBe(true);
-        expect(Array.isArray(b.symbols)).toBe(true);
-        if (b.assets.length > 0) {
-          const a = b.assets[0];
-          expect(typeof a.asset).toBe('string');
-          expect(typeof a.marginBalance).toBe('string');
-          expect(typeof a.updateTime).toBe('bigint');
-        }
-      }
-    } catch {
-      // API may return a response that doesn't match the schema — skip gracefully.
-    }
   });
 
   test('schema returns a JSON string', async () => {

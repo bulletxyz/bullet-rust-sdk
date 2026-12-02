@@ -56,7 +56,9 @@ pub fn encode_fast_bridge_memo(
     // depositor's memo naming one would only strand the deposit.
     if matches!(
         balance,
-        BalanceBucket::UsdcBorrowLendPool | BalanceBucket::UsdcPnlPool
+        BalanceBucket::UsdcBorrowLendPool
+            | BalanceBucket::UsdcPnlPool
+            | BalanceBucket::UsdcInsuranceFund
     ) {
         return Err(SDKError::InvalidMemo(format!(
             "{balance:?} is not a depositor destination"
@@ -145,6 +147,7 @@ mod tests {
             (ZERO, BalanceBucket::Bank),
             (ADDRESS, BalanceBucket::UsdcBorrowLendPool),
             (ADDRESS, BalanceBucket::UsdcPnlPool),
+            (ADDRESS, BalanceBucket::UsdcInsuranceFund),
         ] {
             assert!(
                 matches!(

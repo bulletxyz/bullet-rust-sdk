@@ -72,8 +72,19 @@ pub enum Topic {
         depth: OrderbookDepth,
     },
 
+    /// Order book depth stream updated on every transaction that changes the book (`@0ms`).
+    /// Only the hosts that allow it accept the subscription.
+    DepthRealtime {
+        symbol: String,
+        depth: OrderbookDepth,
+    },
+
     /// Best bid/ask stream for a symbol.
     BookTicker { symbol: String },
+
+    /// Best bid/ask stream updated on every change (`@0ms`). Only the hosts that allow it
+    /// accept the subscription.
+    BookTickerRealtime { symbol: String },
 
     /// Mark price stream for a symbol.
     MarkPrice { symbol: String },
@@ -108,6 +119,9 @@ pub enum Topic {
     /// All symbols book ticker stream.
     AllBookTickers,
 
+    /// All symbols book ticker stream updated on every change (`@0ms`).
+    AllBookTickersRealtime,
+
     /// All symbols liquidation stream.
     AllForceOrders,
 
@@ -131,9 +145,25 @@ impl Topic {
         }
     }
 
+    /// Subscribe to order book depth for a symbol, updated on every transaction that changes
+    /// the book.
+    pub fn depth_realtime(symbol: impl Into<String>, depth: OrderbookDepth) -> Self {
+        Self::DepthRealtime {
+            symbol: symbol.into(),
+            depth,
+        }
+    }
+
     /// Subscribe to best bid/ask for a symbol.
     pub fn book_ticker(symbol: impl Into<String>) -> Self {
         Self::BookTicker {
+            symbol: symbol.into(),
+        }
+    }
+
+    /// Subscribe to best bid/ask for a symbol, updated on every change.
+    pub fn book_ticker_realtime(symbol: impl Into<String>) -> Self {
+        Self::BookTickerRealtime {
             symbol: symbol.into(),
         }
     }
@@ -203,6 +233,11 @@ impl Topic {
         Self::AllBookTickers
     }
 
+    /// Subscribe to book ticker updates for all symbols, updated on every change.
+    pub fn all_book_tickers_realtime() -> Self {
+        Self::AllBookTickersRealtime
+    }
+
     /// Subscribe to liquidation orders for all symbols.
     pub fn all_force_orders() -> Self {
         Self::AllForceOrders
@@ -219,7 +254,11 @@ impl fmt::Display for Topic {
         match self {
             Topic::AggTrade { symbol } => write!(f, "{symbol}@aggTrade"),
             Topic::Depth { symbol, depth } => write!(f, "{symbol}@depth{}", depth.as_str()),
+            Topic::DepthRealtime { symbol, depth } => {
+                write!(f, "{symbol}@depth{}@0ms", depth.as_str())
+            }
             Topic::BookTicker { symbol } => write!(f, "{symbol}@bookTicker"),
+            Topic::BookTickerRealtime { symbol } => write!(f, "{symbol}@bookTicker@0ms"),
             Topic::MarkPrice { symbol } => write!(f, "{symbol}@markPrice"),
             Topic::Kline { symbol, interval } => write!(f, "{symbol}@kline_{}", interval.as_str()),
             Topic::ForceOrder { symbol } => write!(f, "{symbol}@forceOrder"),
@@ -232,6 +271,7 @@ impl fmt::Display for Topic {
             Topic::AllTickers => write!(f, "!ticker@arr"),
             Topic::AllMarkPrices => write!(f, "!markPrice@arr"),
             Topic::AllBookTickers => write!(f, "!bookTicker@arr"),
+            Topic::AllBookTickersRealtime => write!(f, "!bookTicker@arr@0ms"),
             Topic::AllForceOrders => write!(f, "!forceOrder@arr"),
             Topic::AllMarketStatuses => write!(f, "!marketStatus@arr"),
         }
@@ -264,7 +304,15 @@ mod tests {
                 Topic::depth("BTC-USD", OrderbookDepth::D20),
                 "BTC-USD@depth20",
             ),
+            (
+                Topic::depth_realtime("BTC-USD", OrderbookDepth::D20),
+                "BTC-USD@depth20@0ms",
+            ),
             (Topic::book_ticker("ETH-USD"), "ETH-USD@bookTicker"),
+            (
+                Topic::book_ticker_realtime("ETH-USD"),
+                "ETH-USD@bookTicker@0ms",
+            ),
             (Topic::mark_price("SOL-USD"), "SOL-USD@markPrice"),
             (
                 Topic::kline("BTC-USD", KlineInterval::M1),
@@ -290,6 +338,7 @@ mod tests {
             (Topic::all_mark_prices(), "!markPrice@arr"),
             (Topic::all_market_statuses(), "!marketStatus@arr"),
             (Topic::all_book_tickers(), "!bookTicker@arr"),
+            (Topic::all_book_tickers_realtime(), "!bookTicker@arr@0ms"),
             (Topic::all_force_orders(), "!forceOrder@arr"),
         ] {
             assert_eq!(topic.to_string(), want);

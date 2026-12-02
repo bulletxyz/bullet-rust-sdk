@@ -2548,57 +2548,6 @@
                 }
             }
         },
-        "/fapi/v1/insuranceBalance": {
-            "get": {
-                "tags": [
-                    "Market-Data"
-                ],
-                "summary": "Query Insurance Fund Balance Snapshot",
-                "operationId": "insurance_balance",
-                "responses": {
-                    "200": {
-                        "description": "Insurance Fund Balance Snapshot",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/InsuranceBalance"
-                                }
-                            }
-                        }
-                    },
-                    "400": {
-                        "description": "Bad request",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ApiErrorResponse"
-                                }
-                            }
-                        }
-                    },
-                    "500": {
-                        "description": "Internal server error",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ApiErrorResponse"
-                                }
-                            }
-                        }
-                    },
-                    "502": {
-                        "description": "Upstream service unavailable",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ApiErrorResponse"
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
         "/fapi/v1/leverageBracket": {
             "get": {
                 "tags": [
@@ -7665,48 +7614,6 @@
                     "updateTime": {
                         "type": "integer",
                         "format": "int64"
-                    }
-                }
-            },
-            "InsuranceAsset": {
-                "type": "object",
-                "required": [
-                    "asset",
-                    "marginBalance",
-                    "updateTime"
-                ],
-                "properties": {
-                    "asset": {
-                        "type": "string"
-                    },
-                    "marginBalance": {
-                        "type": "string",
-                        "format": "decimal"
-                    },
-                    "updateTime": {
-                        "type": "integer",
-                        "format": "int64"
-                    }
-                }
-            },
-            "InsuranceBalance": {
-                "type": "object",
-                "required": [
-                    "symbols",
-                    "assets"
-                ],
-                "properties": {
-                    "assets": {
-                        "type": "array",
-                        "items": {
-                            "$ref": "#/components/schemas/InsuranceAsset"
-                        }
-                    },
-                    "symbols": {
-                        "type": "array",
-                        "items": {
-                            "type": "string"
-                        }
                     }
                 }
             },

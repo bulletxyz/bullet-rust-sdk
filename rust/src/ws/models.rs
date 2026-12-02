@@ -37,7 +37,7 @@ pub struct MarketStatusEntry {
     #[serde(rename = "i")]
     pub market_id: u16,
     /// Status, in the vocabulary of `GET /fapi/v1/exchangeInfo`'s `status`
-    /// field: `TRADING`, `POST_ONLY`, `CANCEL_ONLY`, `HALT` or `CLOSE`. Left
+    /// field: `TRADING`, `POST_ONLY`, `CANCEL_ONLY`, `REDUCE_ONLY`, `HALT` or `CLOSE`. Left
     /// as a string so a status added server-side does not fail the whole
     /// message; an unrecognized status should be treated as not tradable.
     #[serde(rename = "st")]

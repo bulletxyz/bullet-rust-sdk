@@ -98,7 +98,7 @@ pub struct ManagedWsConfig {
     #[builder(default = 10_000)]
     pub channel_capacity: usize,
 
-    /// Underlying WebSocket connection config (e.g. handshake timeout).
+    /// Underlying WebSocket connection config (e.g. handshake timeout, compression).
     pub ws_config: Option<WebsocketConfig>,
 
     /// Force a reconnect if no server message arrives within this window.
@@ -415,11 +415,8 @@ impl ManagedWsClient {
         &self,
         ws_config: &Option<WebsocketConfig>,
     ) -> Result<WebsocketHandle, WSErrors> {
-        let timeout = ws_config
-            .as_ref()
-            .map(|c| c.connection_timeout)
-            .unwrap_or(web_time::Duration::from_secs(10));
-        WebsocketHandle::connect(&self.ws_client, &self.ws_url, timeout).await
+        let config = ws_config.clone().unwrap_or_default();
+        WebsocketHandle::connect(&self.ws_client, &self.ws_url, &config).await
     }
 }
 
