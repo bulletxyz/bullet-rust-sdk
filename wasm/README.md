@@ -284,6 +284,8 @@ Generated namespaces (`User`, `Public`, `Keeper`, `Vault`, `Admin`, `Warp`)
 construct call messages. Permissionless actions still require a signed transaction.
 Use the installed TypeScript declarations for factory signatures.
 
+`degen_queue` buckets identify protocol credit events; they cannot be used as transfer or bridge destinations.
+
 Use `User.transfer` for balance movement. `TransferEndpoint` takes a JSON-encoded
 balance bucket and an optional sub-account index:
 

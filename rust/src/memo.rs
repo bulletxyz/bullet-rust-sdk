@@ -59,6 +59,7 @@ pub fn encode_fast_bridge_memo(
         BalanceBucket::UsdcBorrowLendPool
             | BalanceBucket::UsdcPnlPool
             | BalanceBucket::UsdcInsuranceFund
+            | BalanceBucket::DegenQueue(_)
     ) {
         return Err(SDKError::InvalidMemo(format!(
             "{balance:?} is not a depositor destination"
@@ -148,6 +149,7 @@ mod tests {
             (ADDRESS, BalanceBucket::UsdcBorrowLendPool),
             (ADDRESS, BalanceBucket::UsdcPnlPool),
             (ADDRESS, BalanceBucket::UsdcInsuranceFund),
+            (ADDRESS, BalanceBucket::DegenQueue(MarketId(1))),
         ] {
             assert!(
                 matches!(
