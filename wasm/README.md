@@ -463,6 +463,10 @@ returns `undefined` on failure.
 
 ### REST API Methods
 
+`await client.warpRouteLimits(routeId)` returns `availableOutboundAmount` as an unsigned
+decimal string in the route's local base units. The amount is shared across the route
+and can change before a withdrawal executes.
+
 `await client.degenConfig()` returns the live public Degen configuration. `closeFeeBps` is the
 fee every settlement pays, a decimal string in basis points of the entry notional; a position is
 liquidated once its margin no longer covers it. `winBonusBps` is integer basis points, a

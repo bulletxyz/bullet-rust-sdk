@@ -472,6 +472,88 @@
                 }
             }
         },
+        "/api/v1/bridge/warpRoutes/{routeId}/limits": {
+            "get": {
+                "tags": [
+                    "API"
+                ],
+                "summary": "Return the rollup's current outbound capacity for a Hyperlane Warp route.",
+                "operationId": "warp_route_limits",
+                "parameters": [
+                    {
+                        "name": "routeId",
+                        "in": "path",
+                        "description": "`0x`-prefixed 32-byte Warp route ID from `GET /api/v1/bridge/warpRoutes`.",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Current outbound Warp route capacity",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/WarpRouteLimitsResponse"
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid Warp route ID",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiErrorResponse"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Warp route not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiErrorResponse"
+                                }
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Rollup limit lookup failed",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiErrorResponse"
+                                }
+                            }
+                        }
+                    },
+                    "502": {
+                        "description": "Rollup unavailable",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiErrorResponse"
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Rollup unavailable",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiErrorResponse"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/cmc/contracts": {
             "get": {
                 "tags": [
@@ -11197,6 +11279,18 @@
                     },
                     "symbol": {
                         "type": "string"
+                    }
+                }
+            },
+            "WarpRouteLimitsResponse": {
+                "type": "object",
+                "required": [
+                    "availableOutboundAmount"
+                ],
+                "properties": {
+                    "availableOutboundAmount": {
+                        "type": "string",
+                        "description": "Available outbound capacity in the route's local base units, as an unsigned decimal string."
                     }
                 }
             },
