@@ -43,3 +43,12 @@ The REST client is generated from committed `rust/openapi.json`; normal builds d
 fetch a schema. Refresh it with `just refresh-spec` when the Trading API changes.
 Rust and WASM public APIs must stay in sync. See [WASM codegen](wasm/ARCHITECTURE.md)
 for the generated-source boundary and `just --list` for development commands.
+
+## AI Agents & Machine-Readable Docs
+
+- Ecosystem index: [`llms.txt`](https://www.bullet.xyz/llms.txt)
+- Trading API Markdown: [`llms.txt`](https://tradingapi.bullet.xyz/llms.txt) and [`llms-full.txt`](https://tradingapi.bullet.xyz/docs/llms-full.txt)
+- API specs: [OpenAPI 3.1 JSON](https://tradingapi.bullet.xyz/docs/rest/openapi.json) and [WebSocket spec](https://tradingapi.bullet.xyz/docs/ws/index.md)
+- Historical Parquet archive (free): [manifest](https://data.bullet.xyz/v1/manifest.json) and [docs](https://tradingapi.bullet.xyz/docs/historical-data.md)
+- Protocol docs: [docs.bullet.xyz](https://docs.bullet.xyz/) and [`llms.txt`](https://docs.bullet.xyz/llms.txt)
+- Reference series: [HFT for Dummies](https://www.bullet.xyz/blog/hft-for-dummies) (10-part Rust market maker series)
