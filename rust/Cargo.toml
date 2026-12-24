@@ -16,7 +16,7 @@ links = "bullet_rust_codegen"
 all-features = true
 
 [dependencies]
-bullet-exchange-interface = { version = "=0.17.2" }
+bullet-exchange-interface = { version = "=0.17.3" }
 bullet-ws-interface = { version = "=0.4.0", optional = true }
 
 progenitor-client = { version = "0.14", optional = true }
