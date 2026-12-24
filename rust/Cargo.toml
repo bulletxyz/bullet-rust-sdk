@@ -19,7 +19,7 @@ all-features = true
 bullet-exchange-interface = { version = "=0.17.3" }
 bullet-ws-interface = { version = "=0.4.0", optional = true }
 
-progenitor-client = { version = "0.14", optional = true }
+progenitor-client = { version = "0.17", optional = true }
 reqwest = { version = "0.13", optional = true }
 rust_decimal = { version = "1", features = ["serde-with-str"], optional = true }
 serde = "1"
@@ -31,7 +31,7 @@ url = { version = "2", optional = true }
 
 # Signing & wire encoding
 ed25519-dalek = { version = "2.1", features = ["rand_core", "zeroize"], optional = true }
-rand = { version = "0.8", optional = true }
+rand = { version = "0.10", optional = true }
 zeroize = { version = "1", optional = true }
 borsh = "1"
 hex = "0.4"
@@ -57,18 +57,18 @@ yawc = { version = "0.5", default-features = false, features = ["reqwest", "zlib
 futures-timer = { version = "3", features = ["wasm-bindgen"], optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }
 # Declared to switch on its "js" feature for transitive users; never imported here.
-getrandom = { version = "0.2", features = ["js"] }
+getrandom = { version = "0.4", features = ["js"] }
 
 [build-dependencies]
-progenitor = "0.14"
+progenitor = "0.17"
 serde_json = "1.0"
 openapiv3 = "2"
-schemars = "0.8"
+schemars = "0.9"
 syn = { version = "3.0", features = ["full", "extra-traits"] }
 prettyplease = "0.3"
 
 [dev-dependencies]
-tokio = { version = "=1.53.3", features = ["rt", "macros", "io-std", "io-util", "net", "time"] }
+tokio = { version = "=1.54.2", features = ["rt", "macros", "io-std", "io-util", "net", "time"] }
 tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
 wiremock = "=0.6.5"
 
