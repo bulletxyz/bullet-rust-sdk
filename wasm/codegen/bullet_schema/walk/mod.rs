@@ -15,12 +15,43 @@ use super::{
     ActionGroup, FieldInfo, MappedField, Primitive, SchemaInfo, SchemaStruct, VariantInfo,
 };
 
-/// Walk the Transaction schema and produce fully resolved `SchemaInfo`.
-pub fn extract_schema_info() -> SchemaInfo {
+/// Build a compact pre-trimmed `Schema` JSON for the slim `pkg-tx` surface and verify it parses
+/// back into `Schema` at build time so runtime validation stays strictly in Rust.
+pub fn build_tx_schema_json() -> String {
+    let schema = Schema::of_single_type::<Transaction>().expect("failed to build schema");
+    let trimmed = bullet_exchange_interface::schema::trim(&schema, &|name, variant| match name {
+        "Transaction" => variant == "V0",
+        "RuntimeCall" => matches!(variant, "Exchange" | "Warp"),
+        "CallMessage" => matches!(variant, "User" | "Vault" | "TransferRemote"),
+        "UniquenessData" => matches!(variant, "Nonce" | "Generation" | "Window"),
+        _ => true,
+    });
+    let mut value = serde_json::to_value(&schema).expect("failed to serialize schema");
+    let obj = value.as_object_mut().expect("schema JSON must be object");
+    obj.insert(
+        "types".to_string(),
+        serde_json::to_value(trimmed).expect("failed to serialize trimmed types"),
+    );
+    obj.insert("root_type_indices".to_string(), serde_json::json!([0]));
+    obj.insert("templates".to_string(), serde_json::json!([]));
+    obj.insert("serde_metadata".to_string(), serde_json::json!([]));
+    let json = serde_json::to_string(&value).expect("failed to serialize tx schema JSON");
+    serde_json::from_str::<Schema>(&json).expect("tx schema JSON must round-trip into Schema");
+    json
+}
+
+/// Walk the Transaction schema, optionally restricting `action_groups` (and all reachable structs
+/// and enums) to the named `CallMessage` groups.
+pub fn extract_schema_info_for_groups(allowed_groups: Option<&[&str]>) -> SchemaInfo {
     let schema = Schema::of_single_type::<Transaction>().expect("failed to build schema");
     let types = schema.types();
 
-    let raw_groups = actions::extract_action_groups(types);
+    let raw_groups: Vec<_> = actions::extract_action_groups(types)
+        .into_iter()
+        .filter(|g| {
+            allowed_groups.is_none_or(|allowed| allowed.contains(&g.call_message_variant.as_str()))
+        })
+        .collect();
     let seeds: Vec<usize> = raw_groups
         .iter()
         .flat_map(|g| &g.variants)
@@ -104,10 +135,12 @@ fn resolve_fields(
         .zip(mappings)
         .map(|(f, m)| MappedField {
             name: f.name.clone(),
-            param_type: m.param_type,
+            serde_type: m.serde_type,
+            serde_attrs: m.serde_attrs,
+            ts_type: m.ts_type,
             conversion: m.conversion,
-            jsdoc_type: m.jsdoc_type,
             is_optional: m.is_optional,
+            validate_js_type: m.validate_js_type,
         })
         .collect()
 }

@@ -118,58 +118,77 @@ fn is_surrogate_decimal(idx: usize, types: &Types) -> bool {
 
 impl NewtypeKind {
     pub fn scalar_mapping(self) -> ParamMapping {
-        let (param_type, conversion) = match self {
-            NewtypeKind::Address => ("&str", "parse_addr({v})?"),
-            NewtypeKind::AssetId => ("u16", "AssetId({v})"),
-            NewtypeKind::PositiveDecimal => ("&str", "parse_dec({v})?"),
-            NewtypeKind::SurrogateDecimal => ("&str", "parse_surrogate_dec({v})?"),
-            NewtypeKind::MarketId => ("u16", "MarketId({v})"),
-            NewtypeKind::UnixTimestampMicros => ("i64", "UnixTimestampMicros::from_micros({v})"),
-            NewtypeKind::ClientOrderId => ("u64", "ClientOrderId({v})"),
-            NewtypeKind::OrderId => ("u64", "OrderId({v})"),
-            NewtypeKind::TriggerOrderId => ("u64", "TriggerOrderId({v})"),
-            NewtypeKind::TwapId => ("u64", "TwapId({v})"),
-            NewtypeKind::TokenId => (
-                "&str",
-                "TokenId::from_str({v}).map_err(|e| format!(\"{e:?}\"))?",
+        match self {
+            NewtypeKind::Address => ParamMapping::simple("String", "string", "parse_addr(&{v})?"),
+            NewtypeKind::AssetId => ParamMapping::simple("u16", "number", "AssetId({v})"),
+            NewtypeKind::PositiveDecimal => {
+                ParamMapping::simple("String", "string", "parse_dec(&{v})?")
+            }
+            NewtypeKind::SurrogateDecimal => {
+                ParamMapping::simple("String", "string", "parse_surrogate_dec(&{v})?")
+            }
+            NewtypeKind::MarketId => ParamMapping::simple("u16", "number", "MarketId({v})"),
+            NewtypeKind::UnixTimestampMicros => ParamMapping::simple(
+                "i64",
+                "bigint | number",
+                "UnixTimestampMicros::from_micros({v})",
             ),
-        };
-
-        ParamMapping {
-            param_type: param_type.into(),
-            conversion: conversion.into(),
-            jsdoc_type: None,
-            is_optional: false,
+            NewtypeKind::ClientOrderId => {
+                ParamMapping::simple("u64", "bigint | number", "ClientOrderId({v})")
+            }
+            NewtypeKind::OrderId => ParamMapping::simple("u64", "bigint | number", "OrderId({v})"),
+            NewtypeKind::TriggerOrderId => {
+                ParamMapping::simple("u64", "bigint | number", "TriggerOrderId({v})")
+            }
+            NewtypeKind::TwapId => ParamMapping::simple("u64", "bigint | number", "TwapId({v})"),
+            NewtypeKind::TokenId => {
+                ParamMapping::simple("String", "string", "parse_token_id(&{v})?")
+            }
         }
     }
 
     pub fn vec_mapping(self) -> Option<ParamMapping> {
-        let (param_type, conversion) = match self {
-            NewtypeKind::Address => (
+        let m = match self {
+            NewtypeKind::Address => ParamMapping::simple(
                 "Vec<String>",
+                "Array<string>",
                 "{v}.iter().map(|s| parse_addr(s)).collect::<Result<Vec<_>, _>>()?",
             ),
-            NewtypeKind::AssetId => ("Vec<u16>", "{v}.into_iter().map(AssetId).collect()"),
-            NewtypeKind::MarketId => ("Vec<u16>", "{v}.into_iter().map(MarketId).collect()"),
-            NewtypeKind::ClientOrderId => {
-                ("Vec<u64>", "{v}.into_iter().map(ClientOrderId).collect()")
-            }
-            NewtypeKind::OrderId => ("Vec<u64>", "{v}.into_iter().map(OrderId).collect()"),
-            NewtypeKind::TriggerOrderId => {
-                ("Vec<u64>", "{v}.into_iter().map(TriggerOrderId).collect()")
-            }
-            NewtypeKind::TwapId => ("Vec<u64>", "{v}.into_iter().map(TwapId).collect()"),
+            NewtypeKind::AssetId => ParamMapping::simple(
+                "Vec<u16>",
+                "Array<number>",
+                "{v}.into_iter().map(AssetId).collect()",
+            ),
+            NewtypeKind::MarketId => ParamMapping::simple(
+                "Vec<u16>",
+                "Array<number>",
+                "{v}.into_iter().map(MarketId).collect()",
+            ),
+            NewtypeKind::ClientOrderId => ParamMapping::simple(
+                "Vec<u64>",
+                "Array<bigint | number>",
+                "{v}.into_iter().map(ClientOrderId).collect()",
+            ),
+            NewtypeKind::OrderId => ParamMapping::simple(
+                "Vec<u64>",
+                "Array<bigint | number>",
+                "{v}.into_iter().map(OrderId).collect()",
+            ),
+            NewtypeKind::TriggerOrderId => ParamMapping::simple(
+                "Vec<u64>",
+                "Array<bigint | number>",
+                "{v}.into_iter().map(TriggerOrderId).collect()",
+            ),
+            NewtypeKind::TwapId => ParamMapping::simple(
+                "Vec<u64>",
+                "Array<bigint | number>",
+                "{v}.into_iter().map(TwapId).collect()",
+            ),
             NewtypeKind::PositiveDecimal
             | NewtypeKind::SurrogateDecimal
             | NewtypeKind::UnixTimestampMicros
             | NewtypeKind::TokenId => return None,
         };
-
-        Some(ParamMapping {
-            param_type: param_type.into(),
-            conversion: conversion.into(),
-            jsdoc_type: None,
-            is_optional: false,
-        })
+        Some(m)
     }
 }

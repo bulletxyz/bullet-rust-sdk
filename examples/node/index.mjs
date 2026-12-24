@@ -14,9 +14,6 @@ import {
   Client,
   Keypair,
   User,
-  NewOrderArgs,
-  Side,
-  OrderType,
   Transaction,
 } from "@bulletxyz/sdk-wasm";
 
@@ -50,14 +47,17 @@ async function main() {
   console.log(`${firstSymbol} price: ${ticker.price}\n`);
 
   // Build a signed transaction
-  const order = new NewOrderArgs(
-    "50000.0",
-    "0.01",
-    Side.Bid,
-    OrderType.Limit,
-    false,
-  );
-  const callMsg = User.placeOrders(0, [order], false);
+  const callMsg = User.placeOrders({
+    marketId: 0,
+    orders: [{
+      price: "50000.0",
+      size: "0.01",
+      side: "Bid",
+      orderType: "Limit",
+      reduceOnly: false,
+    }],
+    replace: false,
+  });
   console.log("CallMessage created:", callMsg.constructor.name);
 
   // Sign with a throwaway keypair

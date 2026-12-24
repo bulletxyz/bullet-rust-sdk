@@ -1,4 +1,4 @@
-use std::time::Duration as StdDuration;
+use std::time::Duration;
 
 use bullet_rust_sdk::types::{ClientMessage, RequestId};
 use bullet_rust_sdk::ws::client::{WebsocketConfig, WebsocketHandle};
@@ -7,10 +7,365 @@ use bullet_rust_sdk::ws::models::ServerMessage;
 use js_sys::{Array, Function};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
-use web_time::Duration;
 
 use crate::client::WasmTradingApi;
 use crate::errors::WasmResult;
+use crate::transaction_builder::WasmTransaction;
+
+#[wasm_bindgen(typescript_custom_section)]
+const TS_WS_TYPES: &'static str = r#"export type WsEventType =
+  | "message"
+  | "reconnecting"
+  | "reconnected"
+  | "lagged"
+  | "disconnected"
+  | "unknown";
+
+export type WsMessageType =
+  | "status"
+  | "data"
+  | "pong"
+  | "error"
+  | "subscribe"
+  | "unsubscribe"
+  | "listSubscriptions"
+  | "depthUpdate"
+  | "aggTrade"
+  | "bookTicker"
+  | "markPrice"
+  | "forceOrder"
+  | "orderUpdate"
+  | "marketStatus"
+  | "degenPositionsChanged"
+  | "degenPositionCompleted"
+  | "degenResult"
+  | "degenPrice"
+  | "orderResult"
+  | "unknown";
+
+export type WsPriceLevel = readonly [price: string, qty: string];
+
+export interface WsErrorPayload {
+  param?: string;
+  code: number;
+  msg: string;
+}
+
+export interface WsStatusMessage {
+  e: "status";
+  E: number;
+  status: string;
+  clientId: string;
+  reason?: string;
+}
+
+export interface WsDataMessage {
+  e: "data";
+  channel: string;
+  symbol: string;
+  E: number;
+  mt: "s" | "u";
+  data: unknown;
+}
+
+export interface WsPongMessage {
+  e: "pong";
+  id?: number;
+  E: number;
+}
+
+export interface WsErrorMessage {
+  e?: "error";
+  id?: number;
+  E: number;
+  error: WsErrorPayload;
+}
+
+export interface WsMethodResult {
+  e: "subscribe" | "unsubscribe";
+  id?: number;
+  E: number;
+  result: string;
+}
+
+export interface WsListSubscriptionsMessage {
+  e: "list_subscriptions";
+  id?: number;
+  E: number;
+  result: string[];
+}
+
+export interface WsDepthUpdate {
+  e: string;
+  E: number;
+  T: number;
+  s: string;
+  U: number;
+  u: number;
+  pu: number;
+  b: WsPriceLevel[];
+  a: WsPriceLevel[];
+  mt: "s" | "u";
+}
+
+export interface WsAggTradeMessage {
+  e: string;
+  E: number;
+  s: string;
+  a: number;
+  p: string;
+  q: string;
+  f: number;
+  l: number;
+  T: number;
+  m: boolean;
+  th: string;
+  ua?: string;
+  oi?: number;
+  mk?: boolean;
+  ff?: boolean;
+  lq?: boolean;
+  fe?: string;
+  nf?: string;
+  fa?: string;
+  co?: number;
+  sd?: string;
+  ft?: string;
+  z?: string;
+  Z?: string;
+  rs?: string;
+}
+
+export interface WsBookTickerMessage {
+  e: string;
+  u: number;
+  E: number;
+  T: number;
+  s: string;
+  b: string;
+  B: string;
+  a: string;
+  A: string;
+  mt: "s" | "u";
+}
+
+export interface WsMarkPriceMessage {
+  e: string;
+  E: number;
+  s: string;
+  p: string;
+  i: string;
+  P?: string;
+  r: string;
+  T?: number;
+  th?: string;
+  mark_execution_timestamp_us?: number;
+  mark_event_number?: string;
+}
+
+export interface WsForceOrderDetails {
+  s: string;
+  S: string;
+  o: string;
+  f: string;
+  q?: string;
+  z?: string;
+  p: string;
+  ap: string;
+  X: string;
+  l: string;
+  T: number;
+  th: string;
+  ua: string;
+  oi: number;
+  ti: number;
+}
+
+export interface WsForceOrderMessage {
+  e: string;
+  E: number;
+  o: WsForceOrderDetails;
+}
+
+export interface WsOrderUpdateCommon {
+  s: string;
+  i: number;
+  co?: number;
+  X: string;
+  x: string;
+  T: number;
+  th: string;
+  ua?: string;
+}
+
+export interface WsPlaceOrderData extends WsOrderUpdateCommon {
+  x: "NEW";
+  S: string;
+  o: string;
+  f: string;
+  p: string;
+  q: string;
+}
+
+export interface WsCancelOrderData extends WsOrderUpdateCommon {
+  x: "CANCELED";
+}
+
+export interface WsTradeFillData extends WsOrderUpdateCommon {
+  x: "TRADE";
+  S: string;
+  p?: string;
+  ap?: string;
+  q?: string;
+  l: string;
+  L: string;
+  n: string;
+  N: string;
+  m: boolean;
+  isDegen?: boolean;
+  t: number;
+  rp: string;
+  ft?: string;
+  z?: string;
+  Z?: string;
+  rs?: string;
+}
+
+export interface WsOrderUpdateMessage {
+  e: string;
+  E: number;
+  o: WsTradeFillData | WsPlaceOrderData | WsCancelOrderData;
+}
+
+export interface WsMarketStatusEntry {
+  s: string;
+  i: number;
+  st: string;
+  ps?: string;
+  ch?: string;
+}
+
+export interface WsMarketStatusMessage {
+  e: "marketStatusUpdate";
+  E: number;
+  mt: "s" | "u";
+  m: WsMarketStatusEntry[];
+}
+
+export type WsTxStatus =
+  | "processed"
+  | "published"
+  | "submitted"
+  | "finalized"
+  | "dropped"
+  | "unknown";
+
+export interface WsOrderResultPayload {
+  tx_id: string;
+  status: WsTxStatus;
+  order_ids: number[];
+  client_order_ids: number[];
+}
+
+export interface WsOrderResultMessage {
+  e?: string;
+  id?: number;
+  E: number;
+  results: WsOrderResultPayload;
+}
+
+export interface WsDegenPositionsChangedMessage {
+  e: "degenPositionsChanged";
+  E: number;
+  sequence: string;
+  marketId: number;
+  symbol: string;
+  baseAssetId: number;
+  baseAsset: string;
+  change: string;
+  reason?: string;
+}
+
+export interface WsCompletedDegenPosition {
+  id: string;
+  address: string;
+  marketId: number;
+  asset: string;
+  direction: string;
+  size: string;
+  entryPrice: string;
+  exitPrice: string;
+  wager: string;
+  realizedPnl: string;
+  fee: string;
+  totalPayout: string;
+  bonusPaid: string | null;
+  creditMargin: string | null;
+  cashMargin: string | null;
+  creditReturn: string | null;
+  creditLoss: string | null;
+  cashPayout: string | null;
+  status: string;
+  closeReason: string;
+  liquidationType: string | null;
+  openedTimestampMicros: number;
+  closedTimestampMicros: number;
+  holdTimeMicros: number;
+  closingTxHash: string;
+}
+
+export interface WsDegenPositionCompletedMessage {
+  e: "degenPositionCompleted";
+  E: number;
+  sequence: string;
+  position: WsCompletedDegenPosition;
+}
+
+export interface WsDegenResultMessage {
+  e: "degenResult";
+  E: number;
+  sequence: string;
+  openedTimestampMicros: number;
+  closedTimestampMicros: number;
+  size: string;
+  entryPrice: string;
+  exitPrice: string;
+  realizedPnl: string;
+  roiPercent?: string;
+  wager?: string;
+  closeReason: string;
+}
+
+export interface WsDegenPriceMessage {
+  e: "degenPrice";
+  E: number;
+  symbol: string;
+  run: string;
+  price: string;
+  publishTimestampMicros: number;
+  executionTimestampMicros: number;
+}
+
+export type WsServerMessageData =
+  | WsStatusMessage
+  | WsDataMessage
+  | WsPongMessage
+  | WsErrorMessage
+  | WsMethodResult
+  | WsListSubscriptionsMessage
+  | WsDepthUpdate
+  | WsAggTradeMessage
+  | WsBookTickerMessage
+  | WsMarkPriceMessage
+  | WsForceOrderMessage
+  | WsOrderUpdateMessage
+  | WsMarketStatusMessage
+  | WsOrderResultMessage
+  | WsDegenPositionsChangedMessage
+  | WsDegenPositionCompletedMessage
+  | WsDegenResultMessage
+  | WsDegenPriceMessage;
+"#;
 
 #[wasm_bindgen]
 extern "C" {
@@ -35,11 +390,12 @@ pub struct WasmServerMessage {
 
 #[wasm_bindgen(js_class = ServerMessage)]
 impl WasmServerMessage {
-    /// The message type discriminant, e.g. `"depthUpdate"`, `"aggTrade"`,
+    /// The message type discriminant, e.g. `"depthUpdate"`, `"aggTrade"`, `"orderResult"`,
     /// `"degenResult"`, `"degenPrice"`, `"degenPositionsChanged"`, `"degenPositionCompleted"`,
-    /// `"status"`, `"error"`, etc.
-    /// @returns {string}
-    #[wasm_bindgen(getter, js_name = type)]
+    /// `"status"`, `"error"`, etc. All order RPC acks (`SUBMIT` and legacy `ORDER.*` methods)
+    /// emit `"orderResult"`, with the wire action or method tag in `data.e`.
+    /// @returns {WsMessageType}
+    #[wasm_bindgen(getter, js_name = type, unchecked_return_type = "WsMessageType")]
     pub fn msg_type(&self) -> String {
         match &self.inner {
             ServerMessage::Tagged(t) => t.as_ref().to_string(),
@@ -49,8 +405,8 @@ impl WasmServerMessage {
 
     /// The message payload as a plain JS object. Nullable completed Degen position fields remain
     /// `null` rather than becoming `undefined`.
-    /// @returns {object}
-    #[wasm_bindgen(getter)]
+    /// @returns {WsServerMessageData}
+    #[wasm_bindgen(getter, unchecked_return_type = "WsServerMessageData")]
     pub fn data(&self) -> JsValue {
         if matches!(&self.inner, ServerMessage::DegenPositionCompleted(_)) {
             let serializer = serde_wasm_bindgen::Serializer::new().serialize_missing_as_null(true);
@@ -146,6 +502,28 @@ impl WasmWebsocketHandle {
             .await?)
     }
 
+    /// Submit a base64-encoded signed transaction via `SUBMIT`.
+    /// @param {string} tx - Base64-encoded signed transaction.
+    /// @param {bigint} [id] - Optional request ID for correlating the server response.
+    /// @returns {Promise<void>}
+    pub async fn submit(&mut self, tx: &str, id: Option<u64>) -> WasmResult<()> {
+        Ok(self.inner.submit(tx, id.map(RequestId::new)).await?)
+    }
+
+    /// Submit a signed transaction object via `SUBMIT`.
+    ///
+    /// Convenience wrapper that handles base64 encoding internally.
+    /// @param {Transaction} tx - A signed transaction.
+    /// @param {bigint} [id] - Optional request ID for correlating the server response.
+    /// @returns {Promise<void>}
+    #[wasm_bindgen(js_name = submitTx)]
+    pub async fn submit_tx(&mut self, tx: &WasmTransaction, id: Option<u64>) -> WasmResult<()> {
+        Ok(self
+            .inner
+            .submit_tx(&tx.inner, id.map(RequestId::new))
+            .await?)
+    }
+
     /// Place an order.
     /// @param {string} tx - Base64-encoded signed transaction.
     /// @param {number} [id] - Optional request ID for correlating the server response.
@@ -192,11 +570,7 @@ impl WasmWebsocketHandle {
     /// @param {number} [id] - Optional request ID for correlating the server response.
     /// @returns {Promise<void>}
     #[wasm_bindgen(js_name = placeOrder)]
-    pub async fn place_order(
-        &mut self,
-        tx: &crate::transaction_builder::WasmTransaction,
-        id: Option<u64>,
-    ) -> WasmResult<()> {
+    pub async fn place_order(&mut self, tx: &WasmTransaction, id: Option<u64>) -> WasmResult<()> {
         Ok(self
             .inner
             .place_order(&tx.inner, id.map(RequestId::new))
@@ -210,11 +584,7 @@ impl WasmWebsocketHandle {
     /// @param {number} [id] - Optional request ID for correlating the server response.
     /// @returns {Promise<void>}
     #[wasm_bindgen(js_name = cancelOrder)]
-    pub async fn cancel_order(
-        &mut self,
-        tx: &crate::transaction_builder::WasmTransaction,
-        id: Option<u64>,
-    ) -> WasmResult<()> {
+    pub async fn cancel_order(&mut self, tx: &WasmTransaction, id: Option<u64>) -> WasmResult<()> {
         Ok(self
             .inner
             .cancel_order(&tx.inner, id.map(RequestId::new))
@@ -228,11 +598,7 @@ impl WasmWebsocketHandle {
     /// @param {number} [id] - Optional request ID for correlating the server response.
     /// @returns {Promise<void>}
     #[wasm_bindgen(js_name = amendOrder)]
-    pub async fn amend_order(
-        &mut self,
-        tx: &crate::transaction_builder::WasmTransaction,
-        id: Option<u64>,
-    ) -> WasmResult<()> {
+    pub async fn amend_order(&mut self, tx: &WasmTransaction, id: Option<u64>) -> WasmResult<()> {
         Ok(self
             .inner
             .amend_order(&tx.inner, id.map(RequestId::new))
@@ -248,7 +614,7 @@ impl WasmWebsocketHandle {
     #[wasm_bindgen(js_name = cancelAllOrders)]
     pub async fn cancel_all_orders(
         &mut self,
-        tx: &crate::transaction_builder::WasmTransaction,
+        tx: &WasmTransaction,
         id: Option<u64>,
     ) -> WasmResult<()> {
         Ok(self
@@ -327,24 +693,28 @@ pub struct WasmManagedWsConfig {
 #[wasm_bindgen(js_class = ManagedWsConfig)]
 impl WasmManagedWsConfig {
     /// Create a managed WebSocket configuration.
-    /// @param {number} [initialBackoffMs] - Initial reconnect backoff, in milliseconds (default
-    /// 1000).
+    /// @param {bigint} [initialBackoffMs] - Initial reconnect backoff, in milliseconds (default
+    /// 1000n).
     ///
-    /// @param {number} [maxBackoffMs] - Maximum backoff ceiling, in milliseconds (default 30000).
+    /// @param {bigint} [maxBackoffMs] - Maximum backoff ceiling, in milliseconds (default 30000n).
     ///
     /// @param {number} [maxRetries] - Maximum reconnect attempts before giving up (default:
     /// infinite).
     ///
     /// @param {number} [channelCapacity] - Event buffer size (default 10000).
     ///
-    /// @param {number} [idleTimeoutMs] - Force a reconnect if no server message arrives in this
-    /// window (default 60000; pass 0 to disable).
+    /// @param {bigint} [idleTimeoutMs] - Force a reconnect if no server message arrives in this
+    /// window (default 60000n; pass 0n to disable).
     ///
-    /// @param {number} [backoffResetAfterMs] - Reset exponential backoff after the connection has
-    /// been up for this long (default 30000).
+    /// @param {bigint} [backoffResetAfterMs] - Reset exponential backoff after the connection has
+    /// been up for this long (default 30000n).
+    ///
+    /// @param {bigint} [heartbeatIntervalMs] - Send an application-level ping after this much
+    /// silence to keep idle detection alive (default 25000n; pass 0n to disable).
     ///
     /// @returns {ManagedWsConfig}
     #[wasm_bindgen(constructor)]
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         initial_backoff_ms: Option<u64>,
         max_backoff_ms: Option<u64>,
@@ -352,21 +722,23 @@ impl WasmManagedWsConfig {
         channel_capacity: Option<usize>,
         idle_timeout_ms: Option<u64>,
         backoff_reset_after_ms: Option<u64>,
+        heartbeat_interval_ms: Option<u64>,
     ) -> Self {
         let inner = ManagedWsConfig::builder()
-            .maybe_initial_backoff(initial_backoff_ms.map(StdDuration::from_millis))
-            .maybe_max_backoff(max_backoff_ms.map(StdDuration::from_millis))
+            .maybe_initial_backoff(initial_backoff_ms.map(Duration::from_millis))
+            .maybe_max_backoff(max_backoff_ms.map(Duration::from_millis))
             .maybe_max_retries(max_retries)
             .maybe_channel_capacity(channel_capacity)
-            .maybe_idle_timeout(idle_timeout_ms.map(StdDuration::from_millis))
-            .maybe_backoff_reset_after(backoff_reset_after_ms.map(StdDuration::from_millis))
+            .maybe_idle_timeout(idle_timeout_ms.map(Duration::from_millis))
+            .maybe_backoff_reset_after(backoff_reset_after_ms.map(Duration::from_millis))
+            .maybe_heartbeat_interval(heartbeat_interval_ms.map(Duration::from_millis))
             .build();
         Self { inner }
     }
 }
 
-/// An event from a managed WebSocket — either a server message, a reconnect
-/// notification, or a terminal disconnect.
+/// An event from a managed WebSocket — a server message, reconnect lifecycle notice,
+/// backpressure lag count, or terminal disconnect.
 #[wasm_bindgen(js_name = WsEvent)]
 pub struct WasmWsEvent {
     inner: WsEvent,
@@ -374,16 +746,29 @@ pub struct WasmWsEvent {
 
 #[wasm_bindgen(js_class = WsEvent)]
 impl WasmWsEvent {
-    /// `"message" | "reconnecting" | "disconnected"`.
-    /// @returns {string}
-    #[wasm_bindgen(getter, js_name = type)]
+    /// `"message" | "reconnecting" | "reconnected" | "lagged" | "disconnected"`.
+    /// @returns {WsEventType}
+    #[wasm_bindgen(getter, js_name = type, unchecked_return_type = "WsEventType")]
     pub fn event_type(&self) -> String {
         match &self.inner {
             WsEvent::Message(_) => "message",
             WsEvent::Reconnecting => "reconnecting",
+            WsEvent::Reconnected => "reconnected",
+            WsEvent::Lagged(_) => "lagged",
             WsEvent::Disconnected(_) => "disconnected",
+            _ => "unknown",
         }
         .to_string()
+    }
+
+    /// Number of dropped events, present only when `type === "lagged"`.
+    /// @returns {bigint | undefined}
+    #[wasm_bindgen(getter)]
+    pub fn dropped(&self) -> Option<u64> {
+        match &self.inner {
+            WsEvent::Lagged(count) => Some(*count),
+            _ => None,
+        }
     }
 
     /// The server message, present only when `type === "message"`.
@@ -456,6 +841,26 @@ impl WasmManagedWebsocket {
         Ok(())
     }
 
+    /// Submit a base64-encoded signed transaction via `SUBMIT` over the managed socket.
+    /// @param {string} tx - Base64-encoded signed transaction.
+    /// @param {bigint} [id] - Optional request ID for correlating the server response.
+    /// @returns {void}
+    pub fn submit(&self, tx: &str, id: Option<u64>) -> WasmResult<()> {
+        self.inner.submit(tx.to_string(), id.map(RequestId::new))?;
+        Ok(())
+    }
+
+    /// Submit a signed transaction object via `SUBMIT` over the managed socket. Handles base64
+    /// encoding internally.
+    /// @param {Transaction} tx - A signed transaction.
+    /// @param {bigint} [id] - Optional request ID for correlating the server response.
+    /// @returns {void}
+    #[wasm_bindgen(js_name = submitTx)]
+    pub fn submit_tx(&self, tx: &WasmTransaction, id: Option<u64>) -> WasmResult<()> {
+        self.inner.submit_tx(&tx.inner, id.map(RequestId::new))?;
+        Ok(())
+    }
+
     /// Place an order over the managed socket.
     /// @param {string} tx - Base64-encoded signed transaction.
     /// @param {number} [id]
@@ -500,11 +905,7 @@ impl WasmManagedWebsocket {
     /// @param {Transaction} tx
     /// @param {number} [id]
     #[wasm_bindgen(js_name = placeOrder)]
-    pub fn place_order(
-        &self,
-        tx: &crate::transaction_builder::WasmTransaction,
-        id: Option<u64>,
-    ) -> WasmResult<()> {
+    pub fn place_order(&self, tx: &WasmTransaction, id: Option<u64>) -> WasmResult<()> {
         self.inner.place_order(&tx.inner, id.map(RequestId::new))?;
         Ok(())
     }
@@ -513,11 +914,7 @@ impl WasmManagedWebsocket {
     /// @param {Transaction} tx
     /// @param {number} [id]
     #[wasm_bindgen(js_name = cancelOrder)]
-    pub fn cancel_order(
-        &self,
-        tx: &crate::transaction_builder::WasmTransaction,
-        id: Option<u64>,
-    ) -> WasmResult<()> {
+    pub fn cancel_order(&self, tx: &WasmTransaction, id: Option<u64>) -> WasmResult<()> {
         self.inner.cancel_order(&tx.inner, id.map(RequestId::new))?;
         Ok(())
     }
@@ -526,11 +923,7 @@ impl WasmManagedWebsocket {
     /// @param {Transaction} tx
     /// @param {number} [id]
     #[wasm_bindgen(js_name = amendOrder)]
-    pub fn amend_order(
-        &self,
-        tx: &crate::transaction_builder::WasmTransaction,
-        id: Option<u64>,
-    ) -> WasmResult<()> {
+    pub fn amend_order(&self, tx: &WasmTransaction, id: Option<u64>) -> WasmResult<()> {
         self.inner.amend_order(&tx.inner, id.map(RequestId::new))?;
         Ok(())
     }
@@ -539,13 +932,15 @@ impl WasmManagedWebsocket {
     /// @param {Transaction} tx
     /// @param {number} [id]
     #[wasm_bindgen(js_name = cancelAllOrders)]
-    pub fn cancel_all_orders(
-        &self,
-        tx: &crate::transaction_builder::WasmTransaction,
-        id: Option<u64>,
-    ) -> WasmResult<()> {
+    pub fn cancel_all_orders(&self, tx: &WasmTransaction, id: Option<u64>) -> WasmResult<()> {
         self.inner
             .cancel_all_orders(&tx.inner, id.map(RequestId::new))?;
         Ok(())
+    }
+
+    /// Stop the managed WebSocket and its background task.
+    /// @returns {void}
+    pub fn stop(self) {
+        self.inner.stop();
     }
 }

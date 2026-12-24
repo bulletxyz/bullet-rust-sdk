@@ -1,15 +1,18 @@
-//! Emit wasm-bindgen struct wrappers with typed constructors.
+//! Emit TypeScript interfaces and serde deserialization structs for schema arg types.
 
+use heck::ToShoutySnakeCase;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
 use super::super::SchemaStruct;
-use super::{emitted_params, field_assignments};
+use super::{
+    emit_strict_js_args_impl, field_assignments, format_ts_interface, serde_struct_fields,
+};
 
 pub fn emit_struct(s: &SchemaStruct) -> TokenStream {
     let type_name = format_ident!("{}", s.type_name);
-    let wrapper_name = format_ident!("Wasm{}", s.type_name);
-    let js_name = &s.type_name;
+    let js_struct_name = format_ident!("Js{}", s.type_name);
+    let ts_const_name = format_ident!("TS_STRUCT_{}", s.type_name.to_shouty_snake_case());
 
     // Some types are generic over Address.
     let inner_type_decl: TokenStream = match s.type_name.as_str() {
@@ -25,32 +28,27 @@ pub fn emit_struct(s: &SchemaStruct) -> TokenStream {
         _ => quote! { #type_name },
     };
 
-    let params = emitted_params(&s.fields);
-    let param_docs = params.jsdoc;
-    let param_tokens = params.tokens;
+    let ts_decl = format_ts_interface(&s.type_name, &s.fields);
+    let fields = serde_struct_fields(&s.fields);
     let assignments = field_assignments(&s.fields);
-    let summary = format!("Create a `{}`.", s.type_name);
-    let returns_doc = format!("@returns {{{}}}", s.type_name);
+    let strict_impl = emit_strict_js_args_impl(&js_struct_name, &s.type_name, &s.fields);
 
     quote! {
-        #[doc = concat!("Wrapper for `", stringify!(#type_name), "`.")]
-        #[wasm_bindgen(js_name = #js_name)]
-        pub struct #wrapper_name {
-            pub(crate) inner: #inner_type_decl,
+        #[wasm_bindgen(typescript_custom_section)]
+        const #ts_const_name: &'static str = #ts_decl;
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        pub(crate) struct #js_struct_name {
+            #(#fields,)*
         }
 
-        #[wasm_bindgen(js_class = #js_name)]
-        impl #wrapper_name {
-            #[doc = #summary]
-            #(#[doc = #param_docs])*
-            #[doc = #returns_doc]
-            #[wasm_bindgen(constructor)]
-            #[allow(clippy::too_many_arguments)]
-            pub fn new(#(#param_tokens),*) -> WasmResult<#wrapper_name> {
-                Ok(#wrapper_name {
-                    inner: #type_name {
-                        #(#assignments),*
-                    },
+        #strict_impl
+
+        impl #js_struct_name {
+            pub(crate) fn into_domain(self) -> Result<#inner_type_decl, String> {
+                Ok(#type_name {
+                    #(#assignments,)*
                 })
             }
         }

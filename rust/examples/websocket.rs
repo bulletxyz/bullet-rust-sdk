@@ -12,10 +12,9 @@
 //! API_ENDPOINT=http://localhost:3000 just --justfile libs/bullet-rust-sdk/justfile example-ws
 //! ```
 
-#[allow(unused_imports)]
 use bullet_rust_sdk::{
-    Client, Keypair, KlineInterval, MarketId, NewOrderArgs, OrderType, OrderbookDepth,
-    PositiveDecimal, Side, Topic, Transaction,
+    CallMessage, Client, Keypair, NewOrderArgs, OrderType, OrderbookDepth, Side, Topic,
+    Transaction, UserAction,
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -31,6 +30,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Connecting to {api_endpoint}...");
 
     let client = Client::builder().network(api_endpoint).build().await?;
+    let market_id = client
+        .market_id("SOL-USD")
+        .or_else(|| client.symbols().first().map(|s| s.market_id))
+        .expect("no listed symbols");
 
     let mut ws = client.connect_ws().call().await?;
     println!("Connected to WebSocket");
@@ -41,8 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Topic::agg_trade("BTC-USD"),
             Topic::depth("ETH-USD", OrderbookDepth::D10),
             Topic::book_ticker("SOL-USD"),
-            Topic::kline("BTC-USD", KlineInterval::H1),
-            Topic::all_tickers(),
+            Topic::mark_price("BTC-USD"),
         ],
         None,
     )
@@ -56,32 +58,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut reader = BufReader::new(stdin);
     let mut line = String::new();
 
-    let call_msg = bullet_rust_sdk::CallMessage::User(bullet_rust_sdk::UserAction::PlaceOrders {
-        market_id: MarketId(0),
-        orders: vec![NewOrderArgs {
-            price: 120_u8.into(),
-            size: 1_u8.into(),
-            side: Side::Ask,
-            order_type: OrderType::ImmediateOrCancel,
-            reduce_only: false,
-            client_order_id: None,
-            pending_tpsl_pair: None,
-        }],
-        replace: false,
-        sub_account_index: None,
-    });
-
     // TODO: use ENV var or generate.
     let keypair = Keypair::generate();
 
-    #[allow(unused_mut)]
-    let mut req_id = None;
+    let req_id = None;
     loop {
         println!("Type bid or ask to send the corresponding place order tx");
+        line.clear();
         tokio::select! {
             msg = ws.recv() => {
                 match msg {
-                    // TODO: Do something with the req_id
                     Ok(msg) => {
                         println!("{msg:?}\n");
                     },
@@ -90,26 +76,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         break;
                     }
                 }
-
             }
             Ok(_x) = reader.read_line(&mut line) => {
                 println!("Got input");
-                match line.trim() {
-                    "bid" | "ask" => {
-                        let signed_tx = Transaction::builder()
-                            .call_message(call_msg.clone())
-                            .max_fee(10_000_000)
-                            .signer(&keypair)
-                            .client(&client)
-                            .build()?;
-                        ws.order_place(Transaction::to_base64(&signed_tx)?, req_id).await?;
-                        println!("Sent {}. Got ReqId {req_id:?}", line.trim());
-                    }
+                let side = match line.trim() {
+                    "bid" => Side::Bid,
+                    "ask" => Side::Ask,
                     x => {
                         println!("Got unknown input {x}");
                         continue;
                     }
-                }
+                };
+                let call_msg = CallMessage::User(UserAction::PlaceOrders {
+                    market_id,
+                    orders: vec![NewOrderArgs {
+                        price: 120_u8.into(),
+                        size: 1_u8.into(),
+                        side,
+                        order_type: OrderType::ImmediateOrCancel,
+                        reduce_only: false,
+                        client_order_id: None,
+                        pending_tpsl_pair: None,
+                    }],
+                    replace: false,
+                    sub_account_index: None,
+                });
+                let signed_tx = Transaction::builder()
+                    .call_message(call_msg)
+                    .max_fee(10_000_000)
+                    .signer(&keypair)
+                    .client(&client)
+                    .build()?;
+                ws.submit_tx(&signed_tx, req_id).await?;
+                println!("Sent {}. Got ReqId {req_id:?}", line.trim());
             }
         }
     }

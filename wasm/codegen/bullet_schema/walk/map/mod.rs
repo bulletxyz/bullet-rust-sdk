@@ -1,4 +1,4 @@
-//! Map schema types to wasm-bindgen-compatible param types and conversion expressions.
+//! Map schema types to serde deserialization types, TypeScript types, and conversion expressions.
 
 pub mod enums;
 pub mod newtypes;
@@ -14,16 +14,38 @@ use sov_universal_wallet::ty::Ty;
 
 use super::super::{FieldInfo, Types};
 
-/// The resolved parameter type and conversion expression for a field.
+/// The resolved serde/TS mapping and domain conversion expression for a field.
 #[derive(Debug, Clone)]
 pub struct ParamMapping {
-    pub param_type: String,
-    /// Converts the param into the domain type; `{v}` is the param name.
+    pub serde_type: String,
+    pub serde_attrs: Vec<String>,
+    pub ts_type: String,
+    /// Converts the deserialized field into the domain type; `{v}` is the field expression.
     pub conversion: String,
-    /// JS-facing type override when `param_type` cannot preserve element types.
-    pub jsdoc_type: Option<String>,
-    /// Optional params must be trailing.
     pub is_optional: bool,
+    /// Inner `StrictJsArgs` target (`JsFoo` or `Vec<JsFoo>`) for recursive unknown-field checks.
+    pub validate_js_type: Option<String>,
+}
+
+impl ParamMapping {
+    pub fn simple(
+        serde_type: impl Into<String>,
+        ts_type: impl Into<String>,
+        conversion: impl Into<String>,
+    ) -> Self {
+        Self {
+            serde_type: serde_type.into(),
+            serde_attrs: Vec::new(),
+            ts_type: ts_type.into(),
+            conversion: conversion.into(),
+            is_optional: false,
+            validate_js_type: None,
+        }
+    }
+
+    pub fn json_fallback() -> Self {
+        Self::simple("String", "string", "from_json(&{v})?")
+    }
 }
 
 /// Returns a Vec parallel to `fields`.
@@ -94,21 +116,11 @@ pub fn map_by_index(
                     enum_indices,
                 )
             } else {
-                ParamMapping {
-                    param_type: "&str".into(),
-                    conversion: "from_json({v})?".into(),
-                    jsdoc_type: None,
-                    is_optional: false,
-                }
+                ParamMapping::json_fallback()
             }
         }
 
-        Ty::Map { .. } | Ty::Array { .. } => ParamMapping {
-            param_type: "&str".into(),
-            conversion: "from_json({v})?".into(),
-            jsdoc_type: None,
-            is_optional: false,
-        },
+        Ty::Map { .. } | Ty::Array { .. } => ParamMapping::json_fallback(),
 
         _ => panic!("Unsupported schema type at index {idx}: {ty:?}"),
     }

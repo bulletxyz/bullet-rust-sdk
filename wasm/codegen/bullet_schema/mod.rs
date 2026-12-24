@@ -1,5 +1,5 @@
 //! Schema-driven codegen for `CallMessage` factories: **walk** the `Transaction` schema into
-//! wasm-bindgen param mappings, then **emit** Rust source.
+//! serde-backed plain TS object mappings, then **emit** Rust source + TS declarations.
 
 pub mod emit;
 pub mod walk;
@@ -25,22 +25,22 @@ pub struct VariantInfo {
     pub fields: Vec<MappedField>,
 }
 
-/// A field with its resolved wasm-bindgen param type and conversion, e.g. `asset_id: u16` with
-/// conversion `AssetId({v})`.
+/// A field with its resolved serde deserialization type, TS interface type, and conversion
+/// expression into the domain type (`{v}` is the local field variable).
 #[derive(Debug, Clone)]
 pub struct MappedField {
     pub name: String,
-    pub param_type: String,
-    /// Converts the param into the domain type; `{v}` is the param name.
+    pub serde_type: String,
+    pub serde_attrs: Vec<String>,
+    pub ts_type: String,
     pub conversion: String,
-    /// JS-facing type override when the Rust boundary type loses detail.
-    pub jsdoc_type: Option<String>,
-    /// Optional params must be trailing in wasm-bindgen.
     pub is_optional: bool,
+    /// Inner `StrictJsArgs` target (`JsFoo` or `Vec<JsFoo>`) for recursive unknown-field checks.
+    pub validate_js_type: Option<String>,
 }
 
-/// A schema struct used as an action parameter (e.g. `NewOrderArgs`); emitted as a `WasmXxx`
-/// wrapper with a constructor.
+/// A schema struct used as an action parameter (e.g. `NewOrderArgs`); emitted as a TS interface
+/// plus a private `JsXxx` serde struct with `into_domain()`.
 #[derive(Debug)]
 pub struct SchemaStruct {
     pub type_name: String,
@@ -49,7 +49,8 @@ pub struct SchemaStruct {
     pub fields: Vec<MappedField>,
 }
 
-/// A unit-only schema enum (e.g. `Side`); emitted as a C-style `WasmXxx` enum with `into_domain()`.
+/// A unit-only schema enum (e.g. `Side`); emitted as a TS string literal union plus a private
+/// `JsXxx` serde enum with `into_domain()`.
 #[derive(Debug)]
 pub struct SchemaEnum {
     pub type_name: String,
@@ -58,7 +59,7 @@ pub struct SchemaEnum {
 }
 
 /// Output of walk, input to emit. `structs` and `enums` are the non-primitive types reachable from
-/// `action_groups` fields; each gets a wrapper so JS can construct it.
+/// `action_groups` fields.
 #[derive(Debug)]
 pub struct SchemaInfo {
     pub action_groups: Vec<ActionGroup>,

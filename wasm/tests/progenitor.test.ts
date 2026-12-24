@@ -154,6 +154,8 @@ describe('account config delegate wrappers', () => {
     }));
 
     const [delegate] = config.delegates;
+    expect(delegate).toBeDefined();
+    if (!delegate) return;
     expect(delegate.address).toBe(address);
     expect(delegate.name).toBe('session');
     expect(delegate.flags).toBe(7);

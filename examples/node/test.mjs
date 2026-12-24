@@ -48,14 +48,17 @@ describe("Transaction building", () => {
   it("constructs and signs a transaction via builder", async () => {
     const client = await connectForUserActions(["PlaceOrders"]);
 
-    const order = new sdk.NewOrderArgs(
-      "50000.0",
-      "0.01",
-      sdk.Side.Bid,
-      sdk.OrderType.Limit,
-      false,
-    );
-    const callMsg = sdk.User.placeOrders(0, [order], false);
+    const callMsg = sdk.User.placeOrders({
+      marketId: 0,
+      orders: [{
+        price: "50000.0",
+        size: "0.01",
+        side: "Bid",
+        orderType: "Limit",
+        reduceOnly: false,
+      }],
+      replace: false,
+    });
     assert.ok(callMsg);
 
     const kp = sdk.Keypair.generate();
@@ -77,6 +80,6 @@ describe("Transaction building", () => {
   });
 
   it("rejects invalid decimal values", () => {
-    assert.throws(() => sdk.User.deposit(0, "not-a-number"));
+    assert.throws(() => sdk.User.deposit({ assetId: 0, amount: "not-a-number" }));
   });
 });

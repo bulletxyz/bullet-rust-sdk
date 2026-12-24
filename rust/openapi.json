@@ -18,8 +18,12 @@
             "description": "Current server"
         },
         {
-            "url": "https://tradingapi.mainnet.bullet.xyz",
+            "url": "https://tradingapi.bullet.xyz",
             "description": "Mainnet"
+        },
+        {
+            "url": "https://tradingapi.mainnet.bullet.xyz",
+            "description": "Mainnet (alias)"
         },
         {
             "url": "https://tradingapi.testnet.bullet.xyz",
@@ -58,6 +62,16 @@
                     },
                     "400": {
                         "description": "Bad request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiErrorResponse"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Account not found",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -309,6 +323,16 @@
                     },
                     "400": {
                         "description": "Bad request",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiErrorResponse"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Account not found",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -1012,17 +1036,7 @@
                         }
                     },
                     "400": {
-                        "description": "Bad request",
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/ApiErrorResponse"
-                                }
-                            }
-                        }
-                    },
-                    "404": {
-                        "description": "Address is not a delegate",
+                        "description": "Bad request or address is not a delegate",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -1224,7 +1238,7 @@
                 },
                 "responses": {
                     "200": {
-                        "description": "Transaction submitted successfully",
+                        "description": "Transaction pre-confirmed by the sequencer; it can still be rolled back",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -1306,7 +1320,7 @@
                 },
                 "responses": {
                     "200": {
-                        "description": "Transaction submitted successfully",
+                        "description": "Transaction pre-confirmed by the sequencer; it can still be rolled back",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -2848,7 +2862,7 @@
                         }
                     },
                     "404": {
-                        "description": "Market not found",
+                        "description": "Market or order not found",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -4681,6 +4695,16 @@
                             }
                         }
                     },
+                    "404": {
+                        "description": "Account not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiErrorResponse"
+                                }
+                            }
+                        }
+                    },
                     "500": {
                         "description": "Internal server error",
                         "content": {
@@ -4905,7 +4929,7 @@
                     "Trading"
                 ],
                 "summary": "Submit a transaction to the rollup.",
-                "description": "Accepts the JSON envelope containing the base64 encoded and borsh serialized transaction.\nA `User/DegenTrade` open belongs on `/tx/submitDegen`, and this route refuses it.",
+                "description": "Accepts the JSON envelope containing the base64 encoded and borsh serialized transaction.\nA `User/DegenTrade` open belongs on `/tx/submitDegen`, and this route refuses it.\n\nA successful response is a pre-confirmation by the sequencer, not finality: in rare cases,\nsuch as a sequencer failure, a pre-confirmed transaction is rolled back and is as if it was\nnever submitted. The other submit routes behave the same.",
                 "operationId": "submit_tx",
                 "requestBody": {
                     "content": {
@@ -4919,7 +4943,7 @@
                 },
                 "responses": {
                     "200": {
-                        "description": "Transaction submitted successfully",
+                        "description": "Transaction pre-confirmed by the sequencer; it can still be rolled back",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -5001,7 +5025,7 @@
                 },
                 "responses": {
                     "200": {
-                        "description": "Transaction submitted successfully",
+                        "description": "Transaction pre-confirmed by the sequencer; it can still be rolled back",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -5101,14 +5125,14 @@
                     "feeDiscountBps": {
                         "type": "integer",
                         "format": "int32",
-                        "minimum": 0,
-                        "description": "discount on trading fees, in bps of the fee (not of notional)"
+                        "description": "discount on trading fees, in bps of the fee (not of notional)",
+                        "minimum": 0
                     },
                     "feeTier": {
                         "type": "integer",
                         "format": "int32",
-                        "minimum": 0,
-                        "description": "index into `makerFeeBps` / `takerFeeBps` in `GET /fapi/v1/exchangeInfo`; the\naccount's effective rates are in `GET /fapi/v1/commissionRate`"
+                        "description": "index into `makerFeeBps` / `takerFeeBps` in `GET /fapi/v1/exchangeInfo`; the\naccount's effective rates are in `GET /fapi/v1/commissionRate`",
+                        "minimum": 0
                     },
                     "marginDiscount": {
                         "type": "string"
@@ -7337,7 +7361,8 @@
                         "type": "array",
                         "items": {
                             "$ref": "#/components/schemas/RateLimit"
-                        }
+                        },
+                        "description": "Configured per-client-IP edge limit (`RAW_REQUESTS`) per gateway replica and default\nper-signing-key sequencer limit (`ORDERS`). Approved market makers may hold higher per-key\nallowances."
                     },
                     "symbols": {
                         "type": "array",
@@ -7522,13 +7547,13 @@
                         "format": "decimal",
                         "description": "configured scale on an RWA perp's raw rate (1 for other markets); every published rate\nand cap already includes it"
                     },
-                    "symbol": {
-                        "type": "string"
-                    },
                     "fundingSpreadRate": {
                         "type": "string",
                         "format": "decimal",
                         "description": "funding spread, charged on each side of every funding payment: payers pay `1 + rate`\ntimes the payment and receivers get `1 - rate` times it; published rates are gross of it"
+                    },
+                    "symbol": {
+                        "type": "string"
                     }
                 }
             },
@@ -8067,7 +8092,7 @@
                     },
                     "reduceOnly": {
                         "type": "boolean",
-                        "description": "hardcoded: true for SL/TP rows (TPSL legs are reduce-only by rollup invariant),\nfalse for regular rows pending rollup `Event::PlaceOrderV1`"
+                        "description": "hardcoded: true for SL/TP rows (TPSL legs are reduce-only by rollup invariant),\nfalse for regular rows pending a placement event carrying reduce-only"
                     },
                     "side": {
                         "type": "string"
@@ -8457,7 +8482,7 @@
                                 },
                                 "reduceOnly": {
                                     "type": "boolean",
-                                    "description": "hardcoded: true for SL/TP rows (TPSL legs are reduce-only by rollup invariant),\nfalse for regular rows pending rollup `Event::PlaceOrderV1`"
+                                    "description": "hardcoded: true for SL/TP rows (TPSL legs are reduce-only by rollup invariant),\nfalse for regular rows pending a placement event carrying reduce-only"
                                 },
                                 "side": {
                                     "type": "string"

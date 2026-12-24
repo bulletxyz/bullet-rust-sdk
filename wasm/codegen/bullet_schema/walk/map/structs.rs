@@ -11,20 +11,17 @@ pub fn map_struct(type_name: &str, idx: usize, wrapper_indices: &HashSet<usize>)
     );
 
     if wrapper_indices.contains(&idx) {
-        let wrapper_name = format!("Wasm{type_name}");
+        let js_name = format!("Js{type_name}");
         ParamMapping {
-            param_type: wrapper_name,
-            conversion: "{v}.inner".into(),
-            jsdoc_type: None,
+            serde_type: js_name.clone(),
+            serde_attrs: Vec::new(),
+            ts_type: type_name.into(),
+            conversion: "{v}.into_domain()?".into(),
             is_optional: false,
+            validate_js_type: Some(js_name),
         }
     } else {
         // Not expected for reachable types: JSON fallback.
-        ParamMapping {
-            param_type: "&str".into(),
-            conversion: "from_json({v})?".into(),
-            jsdoc_type: None,
-            is_optional: false,
-        }
+        ParamMapping::json_fallback()
     }
 }

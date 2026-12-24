@@ -1,12 +1,16 @@
 use bullet_exchange_interface::message::UserActionDiscriminants;
 use bullet_exchange_interface::transaction::{Amount, Gas, PriorityFeeBips};
 use bullet_rust_sdk::{Client, Network};
-use wasm_bindgen::convert::TryFromJsValue;
 use wasm_bindgen::prelude::*;
 
-use crate::errors::WasmResult;
+use crate::errors::{WasmError, WasmResult};
+use crate::generated::{
+    WasmAccount, WasmAccountPosition, WasmBalance, WasmBinanceOrder,
+    WasmPaginatedResponseUserTrade, WasmSubmitTxResponse,
+};
 use crate::keypair::WasmKeypair;
-use crate::transaction_builder::WasmNewOrderArgs;
+use crate::metadata::WasmSymbolInfo;
+use crate::transaction_builder::{JsNewOrderArgs, parse_required_args};
 
 /// Network names for `Client.builder().network(...)`; custom URL strings are also accepted.
 #[wasm_bindgen(js_name = Network)]
@@ -112,6 +116,16 @@ impl WasmTradingApi {
         self.inner.keypair().is_some()
     }
 
+    /// Current `Authorization: Bullet ...` header value for authenticated requests, if a keypair
+    /// is configured.
+    ///
+    /// Returns a cached token that refreshes automatically before expiry.
+    /// @returns {string | undefined}
+    #[wasm_bindgen(js_name = authHeader)]
+    pub fn auth_header(&self) -> Option<String> {
+        self.inner.auth_header()
+    }
+
     /// Resolve a symbol string to its numeric MarketId.
     /// @param {string} symbol - The trading pair (e.g. "BTC-USD").
     /// @returns {number | undefined}
@@ -122,12 +136,12 @@ impl WasmTradingApi {
 
     /// Get all available symbols as `SymbolInfo` objects.
     /// @returns {SymbolInfo[]}
-    pub fn symbols(&self) -> Vec<crate::metadata::WasmSymbolInfo> {
+    pub fn symbols(&self) -> Vec<WasmSymbolInfo> {
         self.inner
             .symbols()
             .iter()
             .cloned()
-            .map(crate::metadata::WasmSymbolInfo)
+            .map(WasmSymbolInfo)
             .collect()
     }
 
@@ -135,28 +149,50 @@ impl WasmTradingApi {
     /// @param {string} symbol - The trading pair (e.g. "BTC-USD").
     /// @returns {SymbolInfo | undefined}
     #[wasm_bindgen(js_name = symbolInfo)]
-    pub fn symbol_info(&self, symbol: &str) -> Option<crate::metadata::WasmSymbolInfo> {
+    pub fn symbol_info(&self, symbol: &str) -> Option<WasmSymbolInfo> {
         self.inner
             .symbol_info_by_name(symbol)
             .cloned()
-            .map(crate::metadata::WasmSymbolInfo)
+            .map(WasmSymbolInfo)
     }
 
     /// Look up symbol info by numeric market ID.
     /// @param {number} marketId - The numeric market ID.
     /// @returns {SymbolInfo | undefined}
     #[wasm_bindgen(js_name = symbolInfoById)]
-    pub fn symbol_info_by_id(&self, market_id: u16) -> Option<crate::metadata::WasmSymbolInfo> {
+    pub fn symbol_info_by_id(&self, market_id: u16) -> Option<WasmSymbolInfo> {
         self.inner
             .symbol_info(bullet_exchange_interface::types::MarketId(market_id))
             .cloned()
-            .map(crate::metadata::WasmSymbolInfo)
+            .map(WasmSymbolInfo)
     }
 
     /// Get the base58 address derived from the client's keypair.
     /// @returns {string}
     pub fn address(&self) -> WasmResult<String> {
         Ok(self.inner.address()?)
+    }
+
+    /// Configured master account address, if trading via a delegate keypair.
+    /// @returns {string | undefined}
+    #[wasm_bindgen(js_name = masterAddress)]
+    pub fn master_address(&self) -> Option<String> {
+        self.inner.master_address().map(str::to_owned)
+    }
+
+    /// Account address used by `my*` read helpers (`masterAddress` if configured, else signer address).
+    /// @returns {string}
+    #[wasm_bindgen(js_name = accountAddress)]
+    pub fn account_address(&self) -> WasmResult<String> {
+        Ok(self.inner.account_address()?)
+    }
+
+    /// Resolve the account address for this client, querying `GET /api/v1/delegateOf` when no
+    /// `masterAddress` is configured.
+    /// @returns {Promise<string>}
+    #[wasm_bindgen(js_name = resolveAccountAddress)]
+    pub async fn resolve_account_address(&self) -> WasmResult<String> {
+        Ok(self.inner.resolve_account_address().await?)
     }
 
     /// Re-fetch exchange metadata from the server.
@@ -167,38 +203,56 @@ impl WasmTradingApi {
         Ok(self.inner.refresh_metadata().await?)
     }
 
-    /// Query open orders for the client's own account.
+    /// Query open orders for the client's account (`masterAddress` if set, else signer address).
     /// @param {string} symbol - Trading pair symbol.
     /// @returns {Promise<BinanceOrder[]>}
     #[wasm_bindgen(js_name = myOpenOrders)]
-    pub async fn my_open_orders(
-        &self,
-        symbol: &str,
-    ) -> WasmResult<Vec<crate::generated::WasmBinanceOrder>> {
+    pub async fn my_open_orders(&self, symbol: &str) -> WasmResult<Vec<WasmBinanceOrder>> {
         let orders = self.inner.my_open_orders(symbol).await?;
-        Ok(orders
-            .into_iter()
-            .map(crate::generated::WasmBinanceOrder)
-            .collect())
+        Ok(orders.into_iter().map(WasmBinanceOrder).collect())
     }
 
-    /// Query account info (positions, margins) for the client's own account.
+    /// Query account info (positions, margins) for the client's account (`masterAddress` if set,
+    /// else signer address).
     /// @returns {Promise<Account>}
     #[wasm_bindgen(js_name = myAccount)]
-    pub async fn my_account(&self) -> WasmResult<crate::generated::WasmAccount> {
+    pub async fn my_account(&self) -> WasmResult<WasmAccount> {
         let account = self.inner.my_account().await?;
-        Ok(crate::generated::WasmAccount(account))
+        Ok(WasmAccount(account))
     }
 
-    /// Query balances for the client's own account.
+    /// Query balances for the client's account (`masterAddress` if set, else signer address).
     /// @returns {Promise<Balance[]>}
     #[wasm_bindgen(js_name = myBalances)]
-    pub async fn my_balances(&self) -> WasmResult<Vec<crate::generated::WasmBalance>> {
+    pub async fn my_balances(&self) -> WasmResult<Vec<WasmBalance>> {
         let balances = self.inner.my_balances().await?;
-        Ok(balances
-            .into_iter()
-            .map(crate::generated::WasmBalance)
-            .collect())
+        Ok(balances.into_iter().map(WasmBalance).collect())
+    }
+
+    /// Query position risk for the client's account (`masterAddress` if set, else signer address).
+    /// @param {string} [symbol] - Optional trading pair filter.
+    /// @returns {Promise<AccountPosition[]>}
+    #[wasm_bindgen(js_name = myPositionRisk)]
+    pub async fn my_position_risk(
+        &self,
+        symbol: Option<String>,
+    ) -> WasmResult<Vec<WasmAccountPosition>> {
+        let positions = self.inner.my_position_risk(symbol.as_deref()).await?;
+        Ok(positions.into_iter().map(WasmAccountPosition).collect())
+    }
+
+    /// Query recent fills for the client's account (`masterAddress` if set, else signer address).
+    /// @param {string} [symbol] - Optional trading pair filter.
+    /// @param {bigint} [limit] - Optional max number of trades to return.
+    /// @returns {Promise<PaginatedResponseUserTrade>}
+    #[wasm_bindgen(js_name = myUserTrades)]
+    pub async fn my_user_trades(
+        &self,
+        symbol: Option<String>,
+        limit: Option<u64>,
+    ) -> WasmResult<WasmPaginatedResponseUserTrade> {
+        let trades = self.inner.my_user_trades(symbol.as_deref(), limit).await?;
+        Ok(WasmPaginatedResponseUserTrade(trades))
     }
 
     /// Cancel all orders on a specific market.
@@ -210,7 +264,7 @@ impl WasmTradingApi {
         &self,
         market_id: u16,
         sub_account_index: Option<u8>,
-    ) -> WasmResult<crate::generated::WasmSubmitTxResponse> {
+    ) -> WasmResult<WasmSubmitTxResponse> {
         let resp = self
             .inner
             .cancel_market_orders(
@@ -218,7 +272,7 @@ impl WasmTradingApi {
                 sub_account_index,
             )
             .await?;
-        Ok(crate::generated::WasmSubmitTxResponse(resp))
+        Ok(WasmSubmitTxResponse(resp))
     }
 
     /// Cancel all orders across all markets.
@@ -228,9 +282,9 @@ impl WasmTradingApi {
     pub async fn cancel_all_orders(
         &self,
         sub_account_index: Option<u8>,
-    ) -> WasmResult<crate::generated::WasmSubmitTxResponse> {
+    ) -> WasmResult<WasmSubmitTxResponse> {
         let resp = self.inner.cancel_all_orders(sub_account_index).await?;
-        Ok(crate::generated::WasmSubmitTxResponse(resp))
+        Ok(WasmSubmitTxResponse(resp))
     }
 
     /// Cancel orders and place new ones in a single signed transaction.
@@ -246,20 +300,18 @@ impl WasmTradingApi {
         &self,
         market_id: u16,
         cancels: &str,
-        places: js_sys::Array,
+        #[wasm_bindgen(unchecked_param_type = "Array<NewOrderArgs>")] places: JsValue,
         expiry_timestamp: Option<i64>,
         sub_account_index: Option<u8>,
-    ) -> WasmResult<crate::generated::WasmSubmitTxResponse> {
+    ) -> WasmResult<WasmSubmitTxResponse> {
         let cancels: Vec<bullet_exchange_interface::types::OrderIdKind> =
             serde_json::from_str(cancels).map_err(|e| e.to_string())?;
+        let places: Vec<JsNewOrderArgs> = parse_required_args(places)?;
         let places = places
-            .iter()
-            .map(|v| {
-                WasmNewOrderArgs::try_from_js_value(v)
-                    .map(|w| w.inner)
-                    .map_err(|_| "expected NewOrderArgs".to_string())
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+            .into_iter()
+            .map(JsNewOrderArgs::into_domain)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(WasmError::validation)?;
         let resp = self
             .inner
             .cancel_and_place_orders(
@@ -270,7 +322,7 @@ impl WasmTradingApi {
                 sub_account_index,
             )
             .await?;
-        Ok(crate::generated::WasmSubmitTxResponse(resp))
+        Ok(WasmSubmitTxResponse(resp))
     }
 }
 
@@ -289,7 +341,9 @@ impl WasmTradingApi {
 #[wasm_bindgen(js_name = ClientBuilder)]
 pub struct WasmClientBuilder {
     network: Option<String>,
+    endpoint: Option<String>,
     keypair: Option<WasmKeypair>,
+    master_address: Option<String>,
     max_fee: Option<u64>,
     max_priority_fee_bips: Option<u64>,
     gas_limit: Option<[u64; 2]>,
@@ -300,7 +354,9 @@ impl WasmClientBuilder {
     fn new() -> Self {
         WasmClientBuilder {
             network: None,
+            endpoint: None,
             keypair: None,
+            master_address: None,
             max_fee: None,
             max_priority_fee_bips: None,
             gas_limit: None,
@@ -315,14 +371,37 @@ impl WasmClientBuilder {
     ///
     /// Accepts a known network name (`Network.Mainnet`, `Network.Testnet`)
     /// or a custom URL string.
+    /// @param {string} network - Network name or custom base URL.
+    /// @returns {ClientBuilder}
     pub fn network(mut self, network: &str) -> WasmClientBuilder {
         self.network = Some(network.to_string());
+        self
+    }
+
+    /// Override the REST and WebSocket endpoint URL while keeping the network's auth domain.
+    ///
+    /// Useful for alternate hosts on the same network (e.g. `https://tradingapi-algo.bullet.xyz`
+    /// with `Network.Mainnet`).
+    /// @param {string} endpoint - Base HTTP or HTTPS URL of the Trading API endpoint.
+    /// @returns {ClientBuilder}
+    pub fn endpoint(mut self, endpoint: &str) -> WasmClientBuilder {
+        self.endpoint = Some(endpoint.to_string());
         self
     }
 
     /// Set the default keypair for signing transactions.
     pub fn keypair(mut self, keypair: WasmKeypair) -> WasmClientBuilder {
         self.keypair = Some(keypair);
+        self
+    }
+
+    /// Set the master account address used by `accountAddress()` and `my*` read helpers when
+    /// trading with a delegate keypair.
+    /// @param {string} address - Base58 master account address.
+    /// @returns {ClientBuilder}
+    #[wasm_bindgen(js_name = masterAddress)]
+    pub fn master_address(mut self, address: &str) -> WasmClientBuilder {
+        self.master_address = Some(address.to_string());
         self
     }
 
@@ -380,7 +459,9 @@ impl WasmClientBuilder {
 
         let inner = Client::builder()
             .network(network)
+            .maybe_endpoint(self.endpoint)
             .maybe_keypair(keypair)
+            .maybe_master_address(self.master_address)
             .maybe_max_fee(max_fee)
             .maybe_max_priority_fee_bips(max_priority_fee_bips)
             .maybe_gas_limit(gas_limit)

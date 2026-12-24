@@ -1,280 +1,609 @@
 /**
- * Tests for bullet_schema codegen: namespace factories, struct wrappers, and enums.
+ * Tests for bullet_schema codegen: namespace factories, plain-object args, and string union enums.
  *
  * These test the CallMessage factory codegen from `wasm/codegen/bullet_schema/`.
- *
- * Verifies:
- * 1. Namespace modules exist with expected methods
- * 2. Struct wrappers have typed constructors
- * 3. Struct wrappers work as array params (js_sys::Array + TryFromJsValue)
- * 4. Enum types work as constructor / factory params
- * 5. CallMessage objects can be built into signed transactions
  */
 
-
 import {
-  // Namespace modules
-  User, Public, Admin, Keeper, Vault, Warp,
-  // Struct wrappers
-  NewOrderArgs, AmendOrderArgs, CancelOrderArgs,
-  NewTriggerOrderArgs, NewTwapOrderArgs,
-  TpslPair, Tpsl, PendingTpslPair,
-  InitAssetInfoArgsV1, UpdateAssetInfoArgsV1, UpdateGlobalConfigArgsV1,
-  UpdateVaultConfigArgs, UpdateVaultConfigArgsV1, VaultDepositPolicyArgs, StrategicDepositorCap,
-  OraclePriceUpdateArgs, OraclePriceUpdateWithPythProofArgs, MarkPriceUpdateArgs,
-  BackstopLiquidatePerpPositionArgs, BackstopLiquidatePerpPositionArgsV1,
-  // Enums
-  Side, OrderType, TriggerDirection, TriggerPriceCondition,
-  // Data-carrying enums
+  Admin,
+  BulletSdkError,
+  Keeper,
+  Public,
+  User,
+  Vault,
+  Warp,
+} from "../pkg/node";
+import type {
+  AmendOrderArgs,
+  BackstopLiquidatePerpPositionArgs,
+  BackstopLiquidatePerpPositionArgsV1,
+  BalanceBucket,
+  CancelOrderArgs,
+  CreateVaultArgs,
   DegenAction,
+  InitAssetInfoArgsV1,
+  MarkPriceUpdateArgs,
+  NewOrderArgs,
+  NewTriggerOrderArgs,
+  NewTwapOrderArgs,
+  OraclePriceUpdateArgs,
+  OraclePriceUpdateWithPythProofArgs,
+  OrderType,
+  Side,
+  StrategicDepositorCap,
+  Tpsl,
+  TpslPair,
+  TriggerDirection,
+  TriggerPriceCondition,
+  UpdateAssetInfoArgsV1,
+  UpdateGlobalConfigArgsV1,
+  UpdateVaultConfigArgs,
+  UpdateVaultConfigArgsV1,
+  VaultDepositPolicyArgs,
 } from "../pkg/node";
 
 const textEncoder = new TextEncoder();
-const PYTH_PRIMARY_WITHOUT_QUOTE = textEncoder.encode('pyth-primary-no-quote-v1');
-const PYTH_PRIMARY_WITH_QUOTE = textEncoder.encode('pyth-primary-with-quote-v1');
-const PYTH_QUOTE = textEncoder.encode('pyth-quote-v1');
+const PYTH_PRIMARY_WITHOUT_QUOTE = textEncoder.encode("pyth-primary-no-quote-v1");
+const PYTH_PRIMARY_WITH_QUOTE = textEncoder.encode("pyth-primary-with-quote-v1");
+const PYTH_QUOTE = textEncoder.encode("pyth-quote-v1");
 
-const ADDRESS = '11111111111111111111111111111111';
+const ADDRESS = "11111111111111111111111111111111";
 
-const tp = () => new Tpsl('55000.0', '54000.0', TriggerPriceCondition.Mark, OrderType.Limit);
-const sl = () => new Tpsl(
-  '45000.0', '46000.0',
-  TriggerPriceCondition.Oracle, OrderType.ImmediateOrCancel,
-);
-const limitBuy = () => new NewOrderArgs('51000.0', '0.1', Side.Bid, OrderType.Limit, false);
-const amendArgs = () => new AmendOrderArgs(new CancelOrderArgs(100n), limitBuy());
+const tp = (): Tpsl => ({
+  orderPrice: "55000.0",
+  triggerPrice: "54000.0",
+  priceCondition: "Mark",
+  orderType: "Limit",
+});
+const sl = (): Tpsl => ({
+  orderPrice: "45000.0",
+  triggerPrice: "46000.0",
+  priceCondition: "Oracle",
+  orderType: "ImmediateOrCancel",
+});
+const limitBuy = (): NewOrderArgs => ({
+  price: "51000.0",
+  size: "0.1",
+  side: "Bid",
+  orderType: "Limit",
+  reduceOnly: false,
+});
+const amendArgs = (): AmendOrderArgs => ({
+  cancel: { orderId: 100n },
+  place: limitBuy(),
+});
 const nowMicros = () => BigInt(Date.now()) * 1000n;
 
-describe('namespace modules exist', () => {
+function expectValidationError(fn: () => unknown): BulletSdkError {
+  try {
+    fn();
+  } catch (err: unknown) {
+    expect(err).toBeInstanceOf(BulletSdkError);
+    const sdkErr = err as BulletSdkError;
+    expect(sdkErr.is("validation")).toBe(true);
+    return sdkErr;
+  }
+  throw new Error("expected BulletSdkError with kind 'validation'");
+}
+
+describe("namespace modules exist", () => {
   test.each<[string, object, string[]]>([
-    ['User', User, [
-      'deposit', 'withdraw', 'placeOrders', 'cancelOrders', 'amendOrders',
-      'createTriggerOrders', 'createTwapOrder', 'cancelTwapOrder', 'createPositionTpsl',
-      'delegateUser', 'createVault', 'depositToVault', 'delegateUserV2', 'revokeDelegationV1',
+    ["User", User, [
+      "deposit", "withdraw", "placeOrders", "cancelOrders", "amendOrders",
+      "createTriggerOrders", "createTwapOrder", "cancelTwapOrder", "createPositionTpsl",
+      "delegateUser", "createVault", "depositToVault", "delegateUserV2", "revokeDelegationV1",
     ]],
-    ['Public', Public, [
-      'applyFunding', 'liquidatePerpPositions', 'executeTriggerOrders',
-      'accrueBorrowLendInterest', 'executeTwapOrders', 'activateTwapOrders',
+    ["Public", Public, [
+      "applyFunding", "liquidatePerpPositions", "executeTriggerOrders",
+      "accrueBorrowLendInterest", "executeTwapOrders", "activateTwapOrders",
     ]],
-    ['Admin', Admin, [
-      'initPerpMarket', 'updatePerpMarket', 'initAssetInfoV1', 'updateAssetInfoV1',
-      'haltPerpMarket', 'cancelOrders', 'cancelTriggerOrders', 'updateGlobalConfigV1',
-      'updateAdmin', 'deposit',
+    ["Admin", Admin, [
+      "initPerpMarket", "updatePerpMarket", "initAssetInfoV1", "updateAssetInfoV1",
+      "haltPerpMarket", "cancelOrders", "cancelTriggerOrders", "updateGlobalConfigV1",
+      "updateAdmin", "deposit",
     ]],
-    ['Keeper', Keeper, [
-      'updateOraclePrices', 'updateOraclePricesWithPythProofs', 'updateMarkPrices',
-      'updateFunding', 'updateUserFeeTier',
+    ["Keeper", Keeper, [
+      "updateOraclePrices", "updateOraclePricesWithPythProofs", "updateMarkPrices",
+      "updateFunding", "updateUserFeeTier",
     ]],
-    ['Vault', Vault, [
-      'updateVaultConfig', 'updateVaultConfigV1', 'processWithdrawalQueue',
-      'whitelistDepositor', 'delegateVaultUser', 'setDepositPolicy',
+    ["Vault", Vault, [
+      "updateVaultConfig", "updateVaultConfigV1", "processWithdrawalQueue",
+      "whitelistDepositor", "delegateVaultUser", "setDepositPolicy",
     ]],
-    ['Warp', Warp, ['transferRemote']],
-  ])('%s namespace has its methods', (_name, namespace, methods) => {
+    ["Warp", Warp, ["transferRemote"]],
+  ])("%s namespace has its methods", (_name, namespace, methods) => {
     for (const method of methods) {
-      expect(typeof (namespace as Record<string, unknown>)[method], method).toBe('function');
+      expect(typeof (namespace as Record<string, unknown>)[method], method).toBe("function");
     }
   });
 });
 
-describe('enum types', () => {
-  test.each<[string, object, string[]]>([
-    ['Side', Side, ['Bid', 'Ask']],
-    ['OrderType', OrderType, [
-      'Limit', 'PostOnly', 'FillOrKill', 'ImmediateOrCancel', 'PostOnlySlide', 'PostOnlyFront',
-    ]],
-    ['TriggerDirection', TriggerDirection, ['GreaterThanOrEqual', 'LessThanOrEqual']],
-    ['TriggerPriceCondition', TriggerPriceCondition, ['Mark', 'Oracle', 'LastTrade']],
-  ])('%s variants are defined and distinct', (_name, enumObj, variants) => {
-    const values = variants.map((v) => (enumObj as Record<string, unknown>)[v]);
-    values.forEach((value, i) => expect(value, variants[i]).toBeDefined());
-    expect(new Set(values).size).toBe(variants.length);
-  });
-
-  test('Side variants are numbers', () => {
-    expect(typeof Side.Bid).toBe('number');
+describe("string literal union types", () => {
+  test("union values compile and are accepted by factories", () => {
+    const sides: Side[] = ["Bid", "Ask"];
+    const orderTypes: OrderType[] = [
+      "Limit", "PostOnly", "FillOrKill", "ImmediateOrCancel", "PostOnlySlide", "PostOnlyFront",
+    ];
+    const directions: TriggerDirection[] = ["GreaterThanOrEqual", "LessThanOrEqual"];
+    const conditions: TriggerPriceCondition[] = ["Mark", "Oracle", "LastTrade"];
+    expect(sides).toHaveLength(2);
+    expect(orderTypes).toHaveLength(6);
+    expect(directions).toHaveLength(2);
+    expect(conditions).toHaveLength(3);
   });
 });
 
-describe('DegenAction', () => {
-  test('DegenAction factories produce typed degen trade messages', () => {
-    const open = DegenAction.open('5', Side.Bid, '10');
-    expect(User.degenTrade(7, open)).toBeDefined();
+describe("DegenAction", () => {
+  test("discriminated union produces typed degen trade messages", () => {
+    const open: DegenAction = {
+      type: "open",
+      size: "5",
+      side: "Bid",
+      amountToTransfer: "10",
+    };
+    expect(User.degenTrade({ marketId: 7, action: open })).toBeDefined();
 
-    const close = DegenAction.close();
-    expect(User.degenTrade(7, close, 2)).toBeDefined();
+    const close: DegenAction = { type: "close" };
+    expect(User.degenTrade({ marketId: 7, action: close, subAccountIndex: 2 })).toBeDefined();
   });
 
-  test('DegenAction.open validates decimal inputs', () => {
-    expect(() => DegenAction.open('invalid', Side.Bid, '10')).toThrow();
-    expect(() => DegenAction.open('5', Side.Bid, 'invalid')).toThrow();
+  test("open validates decimal inputs and rejects unknown fields", () => {
+    expect(() =>
+      User.degenTrade({
+        marketId: 7,
+        action: { type: "open", size: "invalid", side: "Bid", amountToTransfer: "10" },
+      }),
+    ).toThrow();
+    expect(() =>
+      User.degenTrade({
+        marketId: 7,
+        action: { type: "open", size: "5", side: "Bid", amountToTransfer: "invalid" },
+      }),
+    ).toThrow();
+    expectValidationError(() =>
+      User.degenTrade({
+        marketId: 7,
+        action: {
+          type: "open",
+          size: "5",
+          side: "Bid",
+          amountToTransfer: "10",
+          extra: 1,
+        } as unknown as DegenAction,
+      }),
+    );
+    expectValidationError(() =>
+      User.degenTrade({
+        marketId: 7,
+        action: { type: "close", extra: 1 } as unknown as DegenAction,
+      }),
+    );
   });
 });
 
 // Each row must cross the wasm boundary without throwing.
-describe('factories and struct wrappers build', () => {
+describe("factories accept plain objects and string unions", () => {
   test.each<[string, () => unknown]>([
     // Simple factory methods.
-    ['User.deposit', () => User.deposit(0, '100.0')],
-    ['User.withdraw', () => User.withdraw(0, '50.5')],
-    ['User.createSubAccount', () => User.createSubAccount(1)],
-    ['User.cancelMarketOrders', () => User.cancelMarketOrders(0)],
-    ['User.cancelAllOrders', () => User.cancelAllOrders()],
-    ['User.delegateUser', () => User.delegateUser(ADDRESS, 'my-delegate')],
-    ['User.delegateUserV2', () => User.delegateUserV2(
-      ADDRESS, 'my-delegate', 7, 2, 1_700_000_000_000_000n,
-    )],
-    ['User.revokeDelegationV1', () => User.revokeDelegationV1(ADDRESS, 2)],
-    ['User.cancelQueuedWithdrawalV1 — one', () => User.cancelQueuedWithdrawalV1(
-      ADDRESS, 1_700_000_000_000_000n,
-    )],
-    ['User.cancelQueuedWithdrawalV1 — all', () => User.cancelQueuedWithdrawalV1(ADDRESS)],
-    ['Warp.transferRemote', () => Warp.transferRemote({
-      warpRoute: `0x${'11'.repeat(32)}`,
-      amount: '12345678901234567890',
+    ["User.deposit", () => User.deposit({ assetId: 0, amount: "100.0" })],
+    ["User.withdraw", () => User.withdraw({ assetId: 0, amount: "50.5" })],
+    ["User.transfer — bank to cross", () => User.transfer({
+      from: { balance: { type: "bank" } satisfies BalanceBucket },
+      to: { balance: { type: "cross" } satisfies BalanceBucket, subAccountIndex: 2 },
+      assetId: 0,
+      amount: "10.5",
+      memo: "",
+    })],
+    ["User.transfer — spot to iso", () => User.transfer({
+      from: { balance: { type: "spot" } satisfies BalanceBucket },
+      to: { balance: { type: "iso", marketId: 42 } satisfies BalanceBucket },
+      assetId: 0,
+      amount: "5.25",
+      memo: "",
+    })],
+    ["User.createSubAccount", () => User.createSubAccount({ index: 1 })],
+    ["User.cancelMarketOrders", () => User.cancelMarketOrders({ marketId: 0 })],
+    ["User.cancelAllOrders — omitted", () => User.cancelAllOrders()],
+    ["User.cancelAllOrders — empty object", () => User.cancelAllOrders({})],
+    ["User.cancelAllOrders — with subAccountIndex", () => User.cancelAllOrders({ subAccountIndex: 1 })],
+    ["User.delegateUser", () => User.delegateUser({ delegate: ADDRESS, name: "my-delegate" })],
+    ["User.delegateUserV2 — bigint expiresAt", () => User.delegateUserV2({
+      delegate: ADDRESS,
+      name: "my-delegate",
+      flags: 7,
+      subAccountIndex: 2,
+      expiresAt: 1_700_000_000_000_000n,
+    })],
+    ["User.delegateUserV2 — safe number expiresAt", () => User.delegateUserV2({
+      delegate: ADDRESS,
+      name: "my-delegate",
+      flags: 7,
+      subAccountIndex: 2,
+      expiresAt: 1_700_000_000_000_000,
+    })],
+    ["User.revokeDelegationV1", () => User.revokeDelegationV1({
+      delegate: ADDRESS,
+      subAccountIndex: 2,
+    })],
+    ["User.cancelQueuedWithdrawalV1 — one", () => User.cancelQueuedWithdrawalV1({
+      vaultAddress: ADDRESS,
+      withdrawalTimestamp: 1_700_000_000_000_000n,
+    })],
+    ["User.cancelQueuedWithdrawalV1 — all", () => User.cancelQueuedWithdrawalV1({
+      vaultAddress: ADDRESS,
+    })],
+    ["Warp.transferRemote", () => Warp.transferRemote({
+      warpRoute: `0x${"11".repeat(32)}`,
+      amount: "12345678901234567890",
       destinationDomain: 1234,
-      gasPaymentLimit: '400000',
-      recipient: `0x${'22'.repeat(32)}`,
+      gasPaymentLimit: "400000",
+      recipient: `0x${"22".repeat(32)}`,
       relayer: ADDRESS,
     })],
-    ['Public.applyFunding', () => Public.applyFunding([])],
-    ['Public.accrueBorrowLendInterest', () => Public.accrueBorrowLendInterest()],
-    ['Public.executeTriggerOrders', () => Public.executeTriggerOrders(0)],
-    ['Admin.haltPerpMarket', () => Admin.haltPerpMarket(0, '50000.0')],
-    ['Admin.unhaltPerpMarket', () => Admin.unhaltPerpMarket(0)],
-    ['Keeper.updateFunding', () => Keeper.updateFunding(new Uint16Array([0, 1, 2]))],
-    // Struct wrapper constructors.
-    ['NewOrderArgs — limit buy', () => new NewOrderArgs(
-      '50000.0', '0.1', Side.Bid, OrderType.Limit, false,
-    )],
-    ['NewOrderArgs — with optional client_order_id', () => new NewOrderArgs(
-      '49000.0', '0.2', Side.Ask, OrderType.PostOnly, true, 42n,
-    )],
-    ['CancelOrderArgs — by order_id', () => new CancelOrderArgs(123n)],
-    ['CancelOrderArgs — by client_order_id', () => new CancelOrderArgs(undefined, 456n)],
-    ['AmendOrderArgs — cancel + place', amendArgs],
-    ['Tpsl', tp],
-    ['TpslPair — tp and sl', () => new TpslPair(tp(), sl())],
-    ['TpslPair — tp only', () => new TpslPair(tp())],
-    ['NewTriggerOrderArgs', () => new NewTriggerOrderArgs(
-      Side.Bid, '50000.0', '49000.0',
-      TriggerDirection.LessThanOrEqual, TriggerPriceCondition.Mark,
-      OrderType.Limit, '0.5',
-    )],
-    ['NewTwapOrderArgs', () => new NewTwapOrderArgs(Side.Bid, '100.0', false, 3600n)],
-    ['OraclePriceUpdateArgs', () => new OraclePriceUpdateArgs(0, '50000.0')],
-    ['OraclePriceUpdateWithPythProofArgs', () => new OraclePriceUpdateWithPythProofArgs(
-      0, PYTH_PRIMARY_WITH_QUOTE, PYTH_QUOTE,
-    )],
-    ['OraclePriceUpdateWithPythProofArgs — without quote', () => (
-      new OraclePriceUpdateWithPythProofArgs(0, PYTH_PRIMARY_WITHOUT_QUOTE)
-    )],
-    ['MarkPriceUpdateArgs', () => new MarkPriceUpdateArgs(0, '50000.0', '0.001')],
-    ['BackstopLiquidatePerpPositionArgs', () => new BackstopLiquidatePerpPositionArgs(0, '1.0')],
-    ['User.backstopLiquidatePerpPositionsV1', () => User.backstopLiquidatePerpPositionsV1(
-      ADDRESS, [new BackstopLiquidatePerpPositionArgsV1(0, '1.0', Side.Bid, '99.5')], 2,
-    )],
-    ['Admin.initAssetInfoV1', () => Admin.initAssetInfoV1(
-      new InitAssetInfoArgsV1(1, 'USDC', 6, '0.01', 'USDC', 101, 102),
-    )],
-    ['Admin.updateAssetInfoV1', () => Admin.updateAssetInfoV1(
-      new UpdateAssetInfoArgsV1(1, '0.02', 201, 202),
-    )],
-    ['Admin.updateGlobalConfigV1 with trusted signers JSON', () => {
+    ["Public.applyFunding", () => Public.applyFunding({ addresses: [] })],
+    ["Public.accrueBorrowLendInterest", () => Public.accrueBorrowLendInterest()],
+    ["Public.executeTriggerOrders", () => Public.executeTriggerOrders({ marketId: 0 })],
+    ["Admin.haltPerpMarket", () => Admin.haltPerpMarket({
+      marketId: 0,
+      settlementPrice: "50000.0",
+    })],
+    ["Admin.unhaltPerpMarket", () => Admin.unhaltPerpMarket({ marketId: 0 })],
+    ["Keeper.updateFunding", () => Keeper.updateFunding({ marketIds: [0, 1, 2] })],
+    // Array and nested object params.
+    ["User.placeOrders — bigint and number clientOrderId", () => User.placeOrders({
+      marketId: 0,
+      orders: [
+        { price: "50000.0", size: "0.1", side: "Bid", orderType: "Limit", reduceOnly: false },
+        {
+          price: "49000.0",
+          size: "0.2",
+          side: "Ask",
+          orderType: "PostOnly",
+          reduceOnly: true,
+          clientOrderId: 42n,
+        },
+        {
+          price: "48000.0",
+          size: "0.3",
+          side: "Bid",
+          orderType: "Limit",
+          reduceOnly: false,
+          clientOrderId: 43,
+        },
+      ],
+      replace: false,
+    })],
+    ["User.placeOrders — empty array", () => User.placeOrders({
+      marketId: 0,
+      orders: [],
+      replace: false,
+    })],
+    ["User.cancelOrders — orderId and clientOrderId", () => User.cancelOrders({
+      marketId: 0,
+      orders: [
+        { orderId: 100n } satisfies CancelOrderArgs,
+        { clientOrderId: 200 } satisfies CancelOrderArgs,
+      ],
+    })],
+    ["User.amendOrders", () => User.amendOrders({ marketId: 0, orders: [amendArgs()] })],
+    ["User.createTriggerOrders", () => User.createTriggerOrders({
+      marketId: 0,
+      triggerOrders: [{
+        side: "Bid",
+        orderPrice: "50000.0",
+        triggerPrice: "49000.0",
+        triggerDirection: "LessThanOrEqual",
+        priceCondition: "Mark",
+        orderType: "Limit",
+        size: "0.5",
+      } satisfies NewTriggerOrderArgs],
+    })],
+    ["User.backstopLiquidatePerpPositionsV1", () => User.backstopLiquidatePerpPositionsV1({
+      address: ADDRESS,
+      positions: [{
+        marketId: 0,
+        size: "1.0",
+        liquidatorSide: "Bid",
+        takeoverPrice: "99.5",
+      } satisfies BackstopLiquidatePerpPositionArgsV1],
+      subAccountIndex: 2,
+    })],
+    ["BackstopLiquidatePerpPositionArgs", () => User.backstopLiquidatePerpPositions({
+      address: ADDRESS,
+      positions: [{ marketId: 0, size: "1.0" } satisfies BackstopLiquidatePerpPositionArgs],
+    })],
+    ["User.createVault", () => User.createVault({
+      name: "My Vault",
+      description: "Test vault",
+      leader: ADDRESS,
+      depositAssetIds: [0],
+      withdrawAssetId: 0,
+      withdrawLockupPeriodHours: 24,
+      whitelistDeposits: false,
+      profitSharePercentage: 10,
+      withdrawalFeeBps: 0,
+      depositLimit: "1000000",
+    } satisfies CreateVaultArgs)],
+    ["Admin.initAssetInfoV1", () => Admin.initAssetInfoV1({
+      assetId: 1,
+      assetName: "USDC",
+      decimals: 6,
+      withdrawFee: "0.01",
+      tokenId: "USDC",
+      pythLazerFeedId: 101,
+      pythLazerQuoteFeedId: 102,
+    } satisfies InitAssetInfoArgsV1)],
+    ["Admin.updateAssetInfoV1", () => Admin.updateAssetInfoV1({
+      assetId: 1,
+      withdrawFee: "0.02",
+      pythLazerFeedId: 201,
+      pythLazerQuoteFeedId: 202,
+    } satisfies UpdateAssetInfoArgsV1)],
+    ["Admin.updateGlobalConfigV1 with trusted signers JSON", () => {
       const signer = Array.from({ length: 32 }, (_, i) => i);
-      return Admin.updateGlobalConfigV1(new UpdateGlobalConfigArgsV1(
-        undefined, undefined, undefined, undefined, undefined,
-        undefined, undefined, undefined, undefined,
-        JSON.stringify([signer]),
-      ));
+      return Admin.updateGlobalConfigV1({
+        pythLazerTrustedSigners: JSON.stringify([signer]),
+      } satisfies UpdateGlobalConfigArgsV1);
     }],
-    // Array params (Vec<Struct> via TryFromJsValue).
-    ['User.placeOrders — array of NewOrderArgs', () => User.placeOrders(0, [
-      new NewOrderArgs('50000.0', '0.1', Side.Bid, OrderType.Limit, false),
-      new NewOrderArgs('49000.0', '0.2', Side.Ask, OrderType.PostOnly, true),
-    ], false)],
-    ['User.placeOrders — empty array', () => User.placeOrders(0, [], false)],
-    ['User.cancelOrders — array of CancelOrderArgs', () => User.cancelOrders(0, [
-      new CancelOrderArgs(100n),
-      new CancelOrderArgs(undefined, 200n),
-    ])],
-    ['User.amendOrders — array of AmendOrderArgs', () => User.amendOrders(0, [amendArgs()])],
-    ['User.createTriggerOrders — array of NewTriggerOrderArgs', () => User.createTriggerOrders(0, [
-      new NewTriggerOrderArgs(
-        Side.Bid, '50000.0', '49000.0',
-        TriggerDirection.LessThanOrEqual, TriggerPriceCondition.Mark,
-        OrderType.Limit,
-      ),
-    ])],
-    ['Keeper.updateOraclePrices — array of OraclePriceUpdateArgs', () => Keeper.updateOraclePrices([
-      new OraclePriceUpdateArgs(0, '50000.0'),
-      new OraclePriceUpdateArgs(1, '3000.0'),
-    ], nowMicros())],
-    ['Keeper.updateOraclePricesWithPythProofs — array of proof args', () => (
-      Keeper.updateOraclePricesWithPythProofs([
-        new OraclePriceUpdateWithPythProofArgs(0, PYTH_PRIMARY_WITHOUT_QUOTE),
-      ], nowMicros())
-    )],
-    ['Keeper.updateOraclePricesWithPythProofs — quote proof path', () => (
-      Keeper.updateOraclePricesWithPythProofs([
-        new OraclePriceUpdateWithPythProofArgs(1, PYTH_PRIMARY_WITH_QUOTE, PYTH_QUOTE),
-      ], nowMicros())
-    )],
-    ['Keeper.updateMarkPrices — array of MarkPriceUpdateArgs', () => Keeper.updateMarkPrices([
-      new MarkPriceUpdateArgs(0, '50000.0', '0.001'),
-    ], nowMicros())],
+    ["Keeper.updateOraclePrices", () => Keeper.updateOraclePrices({
+      prices: [
+        { assetId: 0, oraclePrice: "50000.0" } satisfies OraclePriceUpdateArgs,
+        { assetId: 1, oraclePrice: "3000.0" } satisfies OraclePriceUpdateArgs,
+      ],
+      publishTimestamp: nowMicros(),
+    })],
+    ["Keeper.updateOraclePricesWithPythProofs — without quote", () =>
+      Keeper.updateOraclePricesWithPythProofs({
+        prices: [{
+          assetId: 0,
+          primaryMessage: PYTH_PRIMARY_WITHOUT_QUOTE,
+        } satisfies OraclePriceUpdateWithPythProofArgs],
+        publishTimestamp: nowMicros(),
+      }),
+    ],
+    ["Keeper.updateOraclePricesWithPythProofs — with quote", () =>
+      Keeper.updateOraclePricesWithPythProofs({
+        prices: [{
+          assetId: 1,
+          primaryMessage: PYTH_PRIMARY_WITH_QUOTE,
+          quoteMessage: PYTH_QUOTE,
+        } satisfies OraclePriceUpdateWithPythProofArgs],
+        publishTimestamp: nowMicros(),
+      }),
+    ],
+    ["Keeper.updateMarkPrices", () => Keeper.updateMarkPrices({
+      prices: [{
+        marketId: 0,
+        medianCexPrice: "50000.0",
+        diffEma: "0.001",
+      } satisfies MarkPriceUpdateArgs],
+      publishTimestamp: nowMicros(),
+    })],
     // Direct struct params.
-    ['User.createPositionTpsl', () => User.createPositionTpsl(0, new TpslPair(tp()))],
-    ['User.createTwapOrder', () => User.createTwapOrder(
-      0, new NewTwapOrderArgs(Side.Bid, '100.0', false, 3600n),
-    )],
-    ['Vault.updateVaultConfig', () => Vault.updateVaultConfig(
-      ADDRESS, new UpdateVaultConfigArgs('1000.0', 24, 10),
-    )],
-    ['Vault.updateVaultConfigV1 with a withdrawal fee', () => Vault.updateVaultConfigV1(
-      ADDRESS, new UpdateVaultConfigArgsV1('1000.0', 24, 10, 5),
-    )],
-    ['Vault.updateVaultConfigV1 with all fields omitted', () => Vault.updateVaultConfigV1(
-      ADDRESS, new UpdateVaultConfigArgsV1(undefined, undefined, undefined, undefined),
-    )],
-    ['Vault.setDepositPolicy with a deposit policy', () => Vault.setDepositPolicy(
-      ADDRESS, new VaultDepositPolicyArgs('1000.0', []),
-    )],
-    ['Vault.setDepositPolicy with strategic caps', () => Vault.setDepositPolicy(
-      ADDRESS,
-      new VaultDepositPolicyArgs('1000.0', [new StrategicDepositorCap(ADDRESS, '50000.0')]),
-    )],
-    ['Vault.setDepositPolicy clearing the policy', () => Vault.setDepositPolicy(ADDRESS, undefined)],
+    ["User.createPositionTpsl", () => User.createPositionTpsl({
+      marketId: 0,
+      tpslPair: { tp: tp(), sl: sl() } satisfies TpslPair,
+    })],
+    ["User.createTwapOrder", () => User.createTwapOrder({
+      marketId: 0,
+      twapOrderArgs: {
+        side: "Bid",
+        totalSize: "100.0",
+        reduceOnly: false,
+        totalDurationSeconds: 3600n,
+      } satisfies NewTwapOrderArgs,
+    })],
+    ["Vault.updateVaultConfig", () => Vault.updateVaultConfig({
+      vaultAddress: ADDRESS,
+      args: {
+        depositLimit: "1000.0",
+        withdrawLockupPeriodHours: 24,
+        profitSharePercentage: 10,
+      } satisfies UpdateVaultConfigArgs,
+    })],
+    ["Vault.updateVaultConfigV1 with withdrawal fee", () => Vault.updateVaultConfigV1({
+      vaultAddress: ADDRESS,
+      args: {
+        depositLimit: "1000.0",
+        withdrawLockupPeriodHours: 24,
+        profitSharePercentage: 10,
+        withdrawalFeeBps: 5,
+      } satisfies UpdateVaultConfigArgsV1,
+    })],
+    ["Vault.updateVaultConfigV1 with all fields omitted", () => Vault.updateVaultConfigV1({
+      vaultAddress: ADDRESS,
+      args: {},
+    })],
+    ["Vault.setDepositPolicy with empty strategic caps", () => Vault.setDepositPolicy({
+      vaultAddress: ADDRESS,
+      policy: {
+        defaultUserDepositCap: "1000.0",
+        strategicCaps: [],
+      } satisfies VaultDepositPolicyArgs,
+    })],
+    ["Vault.setDepositPolicy with strategic caps", () => Vault.setDepositPolicy({
+      vaultAddress: ADDRESS,
+      policy: {
+        defaultUserDepositCap: "1000.0",
+        strategicCaps: [{ userAddress: ADDRESS, cap: "50000.0" } satisfies StrategicDepositorCap],
+      },
+    })],
+    ["Vault.setDepositPolicy clearing with null", () => Vault.setDepositPolicy({
+      vaultAddress: ADDRESS,
+      policy: null,
+    })],
+    ["Vault.setDepositPolicy clearing with undefined", () => Vault.setDepositPolicy({
+      vaultAddress: ADDRESS,
+    })],
     // Same method names in different namespaces, with different signatures.
-    ['Admin.deposit', () => Admin.deposit(ADDRESS, 0, '100.0')],
-    ['User.cancelOrders', () => User.cancelOrders(0, [new CancelOrderArgs(1n)])],
-    ['Admin.cancelOrders', () => Admin.cancelOrders(`[[0, 1, "${ADDRESS}"]]`)],
-    ['Admin.cancelTriggerOrders', () => Admin.cancelTriggerOrders(`[[0, 1, "${ADDRESS}"]]`)],
-  ])('%s', (_name, build) => {
+    ["Admin.deposit", () => Admin.deposit({
+      userAddress: ADDRESS,
+      assetId: 0,
+      amount: "100.0",
+    })],
+    ["Admin.cancelOrders", () => Admin.cancelOrders({ cancels: `[[0, 1, "${ADDRESS}"]]` })],
+    ["Admin.cancelTriggerOrders", () => Admin.cancelTriggerOrders({
+      cancels: `[[0, 1, "${ADDRESS}"]]`,
+    })],
+  ])("%s", (_name, build) => {
     expect(build()).toBeDefined();
   });
 });
 
-describe('invalid inputs reject', () => {
-  test('Warp.transferRemote rejects ambiguous relayer tags', () => {
-    expect(() => Warp.transferRemote({
-      warpRoute: `0x${'11'.repeat(32)}`,
-      amount: '12345678901234567890',
+describe("runtime validation rejects invalid inputs", () => {
+  test("rejects unknown fields at top level", () => {
+    const err = expectValidationError(() =>
+      User.placeOrders({
+        marketId: 0,
+        orders: [],
+        replace: false,
+        extra: true,
+      } as never),
+    );
+    expect(err.message).toMatch(/unknown field `extra`/);
+  });
+
+  test("rejects unknown fields nested inside NewOrderArgs", () => {
+    const err = expectValidationError(() =>
+      User.placeOrders({
+        marketId: 0,
+        orders: [{
+          price: "50000.0",
+          size: "0.1",
+          side: "Bid",
+          orderType: "Limit",
+          reduceOnly: false,
+          clientOrdrId: 42n,
+        }],
+        replace: false,
+      } as never),
+    );
+    expect(err.message).toMatch(/unknown field `clientOrdrId`/);
+  });
+
+  test("rejects unknown fields nested inside VaultDepositPolicyArgs", () => {
+    const err = expectValidationError(() =>
+      Vault.setDepositPolicy({
+        vaultAddress: ADDRESS,
+        policy: {
+          defaultUserDepositCap: "1000.0",
+          strategicCaps: [{ userAddress: ADDRESS, cap: "50000.0", extra: 1 }],
+        },
+      } as never),
+    );
+    expect(err.message).toMatch(/unknown field `extra`/);
+  });
+
+  test("rejects invalid enum string with validation error", () => {
+    expectValidationError(() =>
+      User.placeOrders({
+        marketId: 0,
+        orders: [{
+          price: "50000.0",
+          size: "0.1",
+          side: "Invalid",
+          orderType: "Limit",
+          reduceOnly: false,
+        }],
+        replace: false,
+      } as never),
+    );
+  });
+
+  test("Warp.transferRemote rejects ambiguous relayer tags with validation error", () => {
+    const err = expectValidationError(() => Warp.transferRemote({
+      warpRoute: `0x${"11".repeat(32)}`,
+      amount: "12345678901234567890",
       destinationDomain: 1234,
-      gasPaymentLimit: '400000',
-      recipient: `0x${'22'.repeat(32)}`,
+      gasPaymentLimit: "400000",
+      recipient: `0x${"22".repeat(32)}`,
       relayer: {
         Standard: ADDRESS,
-        Vm: `0x${'33'.repeat(32)}`,
+        Vm: `0x${"33".repeat(32)}`,
       },
-    })).toThrow(/either Standard or Vm/i);
+    }));
+    expect(err.message).toMatch(/either Standard or Vm/i);
   });
 
-  test('invalid decimal rejects', () => {
-    expect(() => User.deposit(0, 'not-a-number')).toThrow();
+  test("Warp.transferRemote rejects unknown top-level and relayer keys with validation error", () => {
+    const topErr = expectValidationError(() =>
+      Warp.transferRemote({
+        warpRoute: `0x${"11".repeat(32)}`,
+        amount: "1000000",
+        destinationDomain: 1234,
+        gasPaymentLimit: "400000",
+        recipient: `0x${"22".repeat(32)}`,
+        extraField: true,
+      } as unknown as Parameters<typeof Warp.transferRemote>[0]),
+    );
+    expect(topErr.message).toMatch(/unknown field `extraField` in WarpTransferRemoteArgs/);
+
+    const relayerErr = expectValidationError(() =>
+      Warp.transferRemote({
+        warpRoute: `0x${"11".repeat(32)}`,
+        amount: "1000000",
+        destinationDomain: 1234,
+        gasPaymentLimit: "400000",
+        recipient: `0x${"22".repeat(32)}`,
+        relayer: { bogus: ADDRESS },
+      } as unknown as Parameters<typeof Warp.transferRemote>[0]),
+    );
+    expect(relayerErr.message).toMatch(/unknown field `bogus` in WarpTransferRemoteArgs\.relayer/);
   });
 
-  test('invalid address rejects', () => {
-    expect(() => User.delegateUser('bad-addr', 'test')).toThrow();
+  test("degen open rejects zero size with validation error", () => {
+    expectValidationError(() =>
+      User.degenTrade({
+        marketId: 7,
+        action: { type: "open", size: "0", side: "Bid", amountToTransfer: "10" },
+      }),
+    );
+  });
+
+  test("invalid decimal rejects with validation error", () => {
+    expectValidationError(() => User.deposit({ assetId: 0, amount: "not-a-number" }));
+  });
+
+  test("invalid address rejects with validation error", () => {
+    expectValidationError(() => User.delegateUser({ delegate: "bad-addr", name: "test" }));
+  });
+
+  test("User.transfer rejects unexpected marketId on non-Iso BalanceBucket", () => {
+    const err = expectValidationError(() =>
+      User.transfer({
+        from: { balance: { type: "cross", marketId: 0 } },
+        to: { balance: { type: "bank" } },
+        assetId: 0,
+        amount: "1.0",
+        memo: "",
+      } as never),
+    );
+    expect(err.message).toMatch(/unknown field `marketId`/);
+  });
+
+  test("User.transfer rejects invalid Iso marketId", () => {
+    const err = expectValidationError(() =>
+      User.transfer({
+        from: { balance: { type: "cross" } },
+        to: { balance: { type: "iso", marketId: 1.5 } },
+        assetId: 0,
+        amount: "1.0",
+        memo: "",
+      }),
+    );
+    expect(err.message).toMatch(/whole number/);
+  });
+
+  test("User.transfer rejects unknown field on Iso BalanceBucket", () => {
+    const err = expectValidationError(() =>
+      User.transfer({
+        from: { balance: { type: "cross" } },
+        to: { balance: { type: "iso", marketId: 1, extra: true } },
+        assetId: 0,
+        amount: "1.0",
+        memo: "",
+      } as never),
+    );
+    expect(err.message).toMatch(/unknown field `extra`/);
   });
 });

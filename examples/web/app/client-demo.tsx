@@ -5,9 +5,6 @@ import init, {
   Client,
   Keypair,
   User,
-  NewOrderArgs,
-  Side,
-  OrderType,
   Transaction,
 } from "@bulletxyz/sdk-wasm";
 
@@ -53,14 +50,17 @@ export function ClientDemo() {
           .build();
 
         // Build a demo limit order
-        const order = new NewOrderArgs(
-          "50000.0",
-          "0.01",
-          Side.Bid,
-          OrderType.Limit,
-          false,
-        );
-        const callMsg = User.placeOrders(0, [order], false);
+        const callMsg = User.placeOrders({
+          marketId: 0,
+          orders: [{
+            price: "50000.0",
+            size: "0.01",
+            side: "Bid",
+            orderType: "Limit",
+            reduceOnly: false,
+          }],
+          replace: false,
+        });
 
         // Sign with a throwaway keypair (in a real app, use the user's key)
         const kp = Keypair.generate();

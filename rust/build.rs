@@ -1,28 +1,28 @@
 use std::env;
+use std::fs;
 use std::path::PathBuf;
 
 use progenitor::TypePatch;
 use schemars::schema::{InstanceType, SchemaObject};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use codegen::merge_response_arms;
 
 mod codegen;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    println!("cargo:rerun-if-changed=openapi.json");
-    println!("cargo:rerun-if-env-changed=BULLET_REFRESH_SPEC");
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_CLIENT");
+    if env::var_os("CARGO_FEATURE_CLIENT").is_none() {
+        return Ok(());
+    }
 
-    // Read the committed openapi.json by default — no network access required.
-    // `BULLET_REFRESH_SPEC=1` fetches the live spec instead (`just refresh-spec`).
-    let spec_json = if std::env::var("BULLET_REFRESH_SPEC").is_ok() {
-        fetch_spec().ok_or("BULLET_REFRESH_SPEC set but live fetch failed")?
-    } else {
-        include_str!("openapi.json").to_string()
-    };
+    println!("cargo:rerun-if-changed=openapi.json");
+
+    // Always build from the committed openapi.json (`just refresh-spec` updates it).
+    let spec_json = include_str!("openapi.json");
 
     // Parse and apply workarounds
-    let mut spec: Value = serde_json::from_str(&spec_json)?;
+    let mut spec: Value = serde_json::from_str(spec_json)?;
 
     // Convert OpenAPI 3.1 to 3.0 format
     // Change version from 3.1.0 to 3.0.0
@@ -49,26 +49,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_derive("PartialEq")
             .with_derive("Eq"),
     );
+    settings.with_inner_type(syn::parse_str("crate::auth::RestAuth")?);
+    settings.with_pre_hook_async(syn::parse_str("crate::auth::attach_auth_header")?);
     let mut generator = progenitor::Generator::new(&settings);
 
-    // Make progenitor generate `Error<types::ApiErrorResponse>`; a no-op for current specs.
+    // Make progenitor generate `Error<types::ApiErrorResponse>` for all 4XX/5XX statuses.
     ensure_error_responses(&mut spec);
 
+    let out_dir = PathBuf::from(env::var("OUT_DIR")?);
     let spec: openapiv3::OpenAPI = serde_json::from_value(spec.clone()).map_err(|e| {
-        // Save the problematic spec for debugging
-        let _ = std::fs::write(
-            "openapi-debug.json",
-            serde_json::to_string_pretty(&spec).unwrap(),
+        let debug_path = out_dir.join("openapi-debug.json");
+        let _ = fs::write(
+            &debug_path,
+            serde_json::to_string_pretty(&spec).unwrap_or_default(),
         );
-        format!("Failed to parse OpenAPI spec: {e}. Saved debug output to openapi-debug.json")
+        format!(
+            "Failed to parse OpenAPI spec: {e}. Saved debug output to {}",
+            debug_path.display()
+        )
     })?;
     let tokens = generator.generate_tokens(&spec)?;
     let mut ast = syn::parse2(tokens)?;
     merge_response_arms(&mut ast);
     let content = prettyplease::unparse(&ast);
 
-    let out_path = PathBuf::from(env::var("OUT_DIR").unwrap()).join("codegen.rs");
-    std::fs::write(&out_path, &content)?;
+    let out_path = out_dir.join("codegen.rs");
+    fs::write(&out_path, &content)?;
 
     // Expose the codegen path to downstream crates via `links` metadata.
     // Downstream build scripts receive this as DEP_BULLET_RUST_CODEGEN_CODEGEN_PATH.
@@ -87,7 +93,7 @@ fn fix_tuple_schemas(v: &mut Value) {
             {
                 // For simplicity, use the first item type or make it generic
                 // Since both elements are strings in our case, we can use string
-                map.insert("items".to_string(), serde_json::json!({"type": "string"}));
+                map.insert("items".to_string(), json!({"type": "string"}));
             }
 
             // Recurse into all values
@@ -152,10 +158,8 @@ fn convert_nullable_types(v: &mut Value) {
     }
 }
 
-/// Ensure all operations have error response definitions so progenitor generates
-/// `Error<types::ApiErrorResponse>` and auto-deserializes error bodies.
-///
-/// Fills in missing error responses; injects the schema too for older specs that lack it.
+/// Ensure every operation deserializes `ApiErrorResponse` across all `4XX` and `5XX` statuses
+/// while keeping any non-`2xx` response that declares a distinct JSON schema.
 ///
 /// Note: `default` responses can't be used because progenitor treats `default` as both
 /// success and error, causing `assert!(response_types.len() <= 1)` in progenitor-impl.
@@ -168,7 +172,7 @@ fn ensure_error_responses(spec: &mut Value) {
         .is_some();
 
     if !has_schema {
-        let error_schema = serde_json::json!({
+        let error_schema = json!({
             "type": "object",
             "required": ["status", "message"],
             "properties": {
@@ -197,10 +201,9 @@ fn ensure_error_responses(spec: &mut Value) {
         }
     }
 
-    // 2. For operations missing error responses, add 4XX/5XX with ApiErrorResponse. Strip any
-    //    non-200 responses that don't reference ApiErrorResponse (e.g. old 501/503 stubs without a
-    //    body schema) to avoid confusing progenitor.
-    let error_response = serde_json::json!({
+    // 2. Replace explicit ApiErrorResponse entries and schema-less non-2xx stubs (e.g. 501)
+    //    with 4XX/5XX wildcards so every error status deserializes ApiErrorResponse.
+    let error_response = json!({
         "description": "Error response",
         "content": {
             "application/json": {
@@ -220,48 +223,24 @@ fn ensure_error_responses(spec: &mut Value) {
                             .get_mut("responses")
                             .and_then(|r| r.as_object_mut())
                     {
-                        // Check if this operation already has error responses referencing
-                        // ApiErrorResponse via $ref (i.e., from the updated trading API spec).
-                        let has_error_responses = responses.iter().any(|(code, resp)| {
-                            code != "200"
-                                && resp
-                                    .pointer("/content/application~1json/schema/$ref")
-                                    .and_then(|v| v.as_str())
-                                    .is_some_and(|r| r.ends_with("/ApiErrorResponse"))
+                        responses.retain(|status_code, resp| {
+                            if status_code.starts_with('2') {
+                                return true;
+                            }
+                            let Some(schema) = resp.pointer("/content/application~1json/schema")
+                            else {
+                                return false;
+                            };
+                            !schema
+                                .get("$ref")
+                                .and_then(Value::as_str)
+                                .is_some_and(|r| r.ends_with("/ApiErrorResponse"))
                         });
-
-                        if !has_error_responses {
-                            // Old-style spec: strip non-200 stubs and inject 4XX/5XX
-                            responses.retain(|status_code, _| status_code == "200");
-                            responses.insert("4XX".to_string(), error_response.clone());
-                            responses.insert("5XX".to_string(), error_response.clone());
-                        }
+                        responses.insert("4XX".to_string(), error_response.clone());
+                        responses.insert("5XX".to_string(), error_response.clone());
                     }
                 }
             }
         }
     }
-}
-
-fn fetch_spec() -> Option<String> {
-    println!("cargo:rerun-if-env-changed=BULLET_API_ENDPOINT");
-    let endpoint = std::env::var("BULLET_API_ENDPOINT")
-        .unwrap_or_else(|_| "https://tradingapi.bullet.xyz".to_string());
-    let url = endpoint + "/docs/rest/openapi.json";
-    let response = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .ok()?
-        .get(&url)
-        .send()
-        .ok()?;
-    if response.status().is_success() {
-        return response.text().ok();
-    } else {
-        println!(
-            "cargo::warning=Spec fetch at '{url}' failed with: {}",
-            response.status()
-        );
-    }
-    None
 }

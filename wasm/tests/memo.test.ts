@@ -8,14 +8,10 @@
  *
  * Layout: version(1) | toAddress(32) | Option<u8> subAccountIndex | balance bucket |
  *         u16 marketId little-endian (Iso only)
- *
- * Rust pairs the market with the bucket inside `Iso`; only this wrapper splits
- * them into two arguments, so only here can a caller name a combination the wire
- * format has no way to express. Both such combinations are rejected, and the
- * tests below pin that in each direction.
  */
 
-import { Keypair, encodeFastBridgeMemo, BalanceBucket } from "../pkg/node";
+import { BulletSdkError, Keypair, encodeFastBridgeMemo } from "../pkg/node";
+import type { BalanceBucket, FastBridgeBalanceBucket } from "../pkg/node";
 
 // A real address, so the base58 decode under test is exercised rather than stubbed.
 const RECIPIENT = Keypair.fromBytes(new Uint8Array(32).fill(7)).address();
@@ -23,8 +19,23 @@ const RECIPIENT_BYTES = new Uint8Array(
   Keypair.fromBytes(new Uint8Array(32).fill(7)).publicKey(),
 );
 
+function expectValidationError(fn: () => unknown): BulletSdkError {
+  try {
+    fn();
+  } catch (err: unknown) {
+    expect(err).toBeInstanceOf(BulletSdkError);
+    const sdkErr = err as BulletSdkError;
+    expect(sdkErr.is("validation")).toBe(true);
+    return sdkErr;
+  }
+  throw new Error("expected BulletSdkError with kind 'validation'");
+}
+
 test('encodes version, address and a master-account bank destination', () => {
-  const memo = encodeFastBridgeMemo(RECIPIENT, undefined, BalanceBucket.Bank);
+  const memo = encodeFastBridgeMemo({
+    toAddress: RECIPIENT,
+    balance: { type: 'bank' },
+  });
 
   expect(memo.length).toBe(1 + 32 + 1 + 1);
   expect(memo[0]).toBe(1); // the V1 discriminant is the version byte
@@ -34,7 +45,11 @@ test('encodes version, address and a master-account bank destination', () => {
 });
 
 test('encodes a sub-account index as Option::Some', () => {
-  const memo = encodeFastBridgeMemo(RECIPIENT, 3, BalanceBucket.Cross);
+  const memo = encodeFastBridgeMemo({
+    toAddress: RECIPIENT,
+    subAccountIndex: 3,
+    balance: { type: 'cross' },
+  });
 
   expect(memo.length).toBe(1 + 32 + 2 + 1);
   expect(memo[33]).toBe(1); // Option::Some
@@ -42,10 +57,23 @@ test('encodes a sub-account index as Option::Some', () => {
   expect(memo[35]).toBe(1); // BalanceBucket::Cross
 });
 
-// The wrapper maps each JS bucket to its Rust counterpart by hand, so a swapped arm
-// would route a deposit to the wrong ledger while every other test still passed.
+test('treats an explicit null sub-account index as the master account', () => {
+  const memo = encodeFastBridgeMemo({
+    toAddress: RECIPIENT,
+    subAccountIndex: null,
+    balance: { type: 'cross' },
+  });
+
+  expect(memo.length).toBe(1 + 32 + 1 + 1);
+  expect(memo[33]).toBe(0); // Option::None
+  expect(memo[34]).toBe(1); // BalanceBucket::Cross
+});
+
 test('encodes Spot as its own bucket, distinct from Bank and Cross', () => {
-  const memo = encodeFastBridgeMemo(RECIPIENT, undefined, BalanceBucket.Spot);
+  const memo = encodeFastBridgeMemo({
+    toAddress: RECIPIENT,
+    balance: { type: 'spot' },
+  });
 
   expect(memo.length).toBe(1 + 32 + 1 + 1);
   expect(memo[33]).toBe(0); // Option::None
@@ -53,7 +81,10 @@ test('encodes Spot as its own bucket, distinct from Bank and Cross', () => {
 });
 
 test('encodes an Iso market id as little-endian u16', () => {
-  const memo = encodeFastBridgeMemo(RECIPIENT, undefined, BalanceBucket.Iso, 7);
+  const memo = encodeFastBridgeMemo({
+    toAddress: RECIPIENT,
+    balance: { type: 'iso', marketId: 7 },
+  });
 
   expect(memo.length).toBe(1 + 32 + 1 + 3);
   expect(memo[33]).toBe(0); // Option::None
@@ -62,83 +93,139 @@ test('encodes an Iso market id as little-endian u16', () => {
   expect(memo[36]).toBe(0);
 });
 
-test('an Iso destination without a market id is rejected rather than guessed', () => {
-  // Defaulting the market would silently credit the wrong ledger.
-  expect(() => encodeFastBridgeMemo(RECIPIENT, undefined, BalanceBucket.Iso))
-    .toThrow(/marketId/);
+test('rejects an Iso destination without a market id', () => {
+  expectValidationError(() =>
+    encodeFastBridgeMemo({
+      toAddress: RECIPIENT,
+      balance: { type: 'iso' } as unknown as FastBridgeBalanceBucket,
+    }),
+  );
 });
 
-// The other half of the same hole. Dropping the market id here would encode a
-// plain Cross memo, and the operator — which only ever sees the bytes — would
-// credit cross margin exactly as if that is what was asked for. Nobody finds out:
-// the caller gets a memo back, the deposit succeeds, and the funds are not
-// recoverable from the balance they land in.
-test.each([
-  ['Bank', BalanceBucket.Bank],
-  ['Cross', BalanceBucket.Cross],
-  ['Spot', BalanceBucket.Spot],
-])('rejects a market id given with the non-Iso bucket %s', (_name, bucket) => {
-  expect(() => encodeFastBridgeMemo(RECIPIENT, undefined, bucket, 7))
-    .toThrow(/marketId/);
-});
+test.each(['bank', 'cross', 'spot'] as const)(
+  'rejects a market id given with the non-Iso bucket %s',
+  (type) => {
+    const err = expectValidationError(() =>
+      encodeFastBridgeMemo({
+        toAddress: RECIPIENT,
+        balance: { type, marketId: 7 } as unknown as FastBridgeBalanceBucket,
+      }),
+    );
+    expect(err.message).toMatch(/unknown field `marketId`/);
+  },
+);
 
-// Market 0 is a real market, and a `marketId &&`-style guard would wave it
-// through as "not given" — the one value where a truthiness check misreads the
-// caller.
 test('rejects market id 0 with a non-Iso bucket, like any other market', () => {
-  expect(() => encodeFastBridgeMemo(RECIPIENT, undefined, BalanceBucket.Cross, 0))
-    .toThrow(/marketId/);
+  const err = expectValidationError(() =>
+    encodeFastBridgeMemo({
+      toAddress: RECIPIENT,
+      balance: { type: 'cross', marketId: 0 } as unknown as FastBridgeBalanceBucket,
+    }),
+  );
+  expect(err.message).toMatch(/unknown field `marketId`/);
 });
 
-// null and undefined both mean "not given" at the wasm boundary, so neither may
-// trip the new rule — a JS caller building arguments up reaches for either.
-test('treats an explicit null market id as absent for a non-Iso bucket', () => {
-  const memo = encodeFastBridgeMemo(RECIPIENT, undefined, BalanceBucket.Cross, null);
+test('rejects an explicit null market id on a non-Iso bucket', () => {
+  const err = expectValidationError(() =>
+    encodeFastBridgeMemo({
+      toAddress: RECIPIENT,
+      balance: { type: 'cross', marketId: null } as unknown as FastBridgeBalanceBucket,
+    }),
+  );
+  expect(err.message).toMatch(/unknown field `marketId`/);
+});
 
-  expect(memo.length).toBe(1 + 32 + 1 + 1);
-  expect(memo[34]).toBe(1); // BalanceBucket::Cross, with no market trailer
+test('rejects unknown top-level fields', () => {
+  const err = expectValidationError(() =>
+    encodeFastBridgeMemo({
+      toAddress: RECIPIENT,
+      balance: { type: 'cross' },
+      extra: 1,
+    } as never),
+  );
+  expect(err.message).toMatch(/unknown field `extra`/);
+});
+
+test.each([
+  { type: 'usdcBorrowLendPool' },
+  { type: 'usdcPnlPool' },
+  { type: 'usdcInsuranceFund' },
+  { type: 'degenQueue', marketId: 1 },
+] satisfies BalanceBucket[])('rejects unsupported protocol bucket %j', (balance) => {
+  expectValidationError(() =>
+    encodeFastBridgeMemo({
+      toAddress: RECIPIENT,
+      balance: balance as unknown as FastBridgeBalanceBucket,
+    }),
+  );
 });
 
 test('rejects an address that is not a real address', () => {
-  expect(() => encodeFastBridgeMemo('not-an-address', undefined, BalanceBucket.Bank))
-    .toThrow();
+  expectValidationError(() =>
+    encodeFastBridgeMemo({
+      toAddress: 'not-an-address',
+      balance: { type: 'bank' },
+    }),
+  );
 });
 
 test('rejects a sub-account index that cannot exist', () => {
   // The runtime tracks sub-accounts in a 32-bit mask, so only 0..=31 exist.
-  expect(() => encodeFastBridgeMemo(RECIPIENT, 32, BalanceBucket.Bank)).toThrow();
+  expectValidationError(() =>
+    encodeFastBridgeMemo({
+      toAddress: RECIPIENT,
+      subAccountIndex: 32,
+      balance: { type: 'bank' },
+    }),
+  );
 });
 
-/**
- * A JS number reaches wasm through glue that used to reshape it rather than
- * refuse it. With `subAccountIndex` declared `u32`, wasm-bindgen emitted
- * `(x) >>> 0`, so `parseInt("")` on an empty form field arrived as sub-account
- * 0 — not the master account the caller meant — and `3.9` and `2**32 + 3` both
- * arrived as 3. Every one of those silently credits a destination nobody asked
- * for, and bridged funds do not come back, so each must throw instead.
- *
- * This can only be tested from JS: by the time Rust is reached the value has
- * already been reshaped, so a Rust test sees a perfectly ordinary integer.
- */
 test.each([
   ['NaN, as parseInt("") yields', NaN],
   ['a fraction', 3.9],
   ['a value past u32', 2 ** 32 + 3],
   ['infinity', Infinity],
+  ['a negative number', -1],
 ])('rejects %s as a sub-account index', (_label, value) => {
-  expect(() =>
-    encodeFastBridgeMemo(RECIPIENT, value, BalanceBucket.Cross),
-  ).toThrow(/whole number/);
+  const err = expectValidationError(() =>
+    encodeFastBridgeMemo({
+      toAddress: RECIPIENT,
+      subAccountIndex: value,
+      balance: { type: 'cross' },
+    }),
+  );
+  expect(err.message).toMatch(/whole number/);
 });
 
-test('rejects NaN as a market id rather than crediting market 0', () => {
-  expect(() =>
-    encodeFastBridgeMemo(RECIPIENT, undefined, BalanceBucket.Iso, NaN),
-  ).toThrow(/whole number/);
+test.each([
+  ['NaN', NaN],
+  ['a fraction', 1.5],
+  ['a value past u16', 65536],
+  ['infinity', Infinity],
+  ['a negative number', -1],
+])('rejects %s as an Iso market id', (_label, marketId) => {
+  const err = expectValidationError(() =>
+    encodeFastBridgeMemo({
+      toAddress: RECIPIENT,
+      balance: { type: 'iso', marketId },
+    }),
+  );
+  expect(err.message).toMatch(/whole number/);
 });
 
-/** The reshaping is gone, but the values that were always valid still are. */
 test('still encodes the sub-account indices at the edges of the range', () => {
-  expect(encodeFastBridgeMemo(RECIPIENT, 0, BalanceBucket.Cross)[34]).toBe(0);
-  expect(encodeFastBridgeMemo(RECIPIENT, 31, BalanceBucket.Cross)[34]).toBe(31);
+  expect(
+    encodeFastBridgeMemo({
+      toAddress: RECIPIENT,
+      subAccountIndex: 0,
+      balance: { type: 'cross' },
+    })[34],
+  ).toBe(0);
+  expect(
+    encodeFastBridgeMemo({
+      toAddress: RECIPIENT,
+      subAccountIndex: 31,
+      balance: { type: 'cross' },
+    })[34],
+  ).toBe(31);
 });

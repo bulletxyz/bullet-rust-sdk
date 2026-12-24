@@ -18,11 +18,11 @@ test('exchangeInfo returns assets and symbols', async () => {
   expect(Array.isArray(symbols)).toBe(true);
   expect(symbols.length).toBeGreaterThan(0);
 
-  const asset = assets[0];
+  const asset = assets[0]!;
   expect(typeof asset.asset).toBe('string');
   expect(asset.asset.length).toBeGreaterThan(0);
 
-  const symbol = symbols[0];
+  const symbol = symbols[0]!;
   expect(typeof symbol.symbol).toBe('string');
   expect(symbol.symbol.length).toBeGreaterThan(0);
 });

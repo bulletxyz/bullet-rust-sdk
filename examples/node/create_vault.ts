@@ -11,7 +11,6 @@
 import { readFileSync } from "node:fs";
 import {
   Client,
-  CreateVaultArgs,
   Keypair,
   User,
   Vault,
@@ -62,23 +61,20 @@ const vault = deriveVaultAddress(VAULT.name);
 console.log(`leader: ${leaderAddress}`);
 console.log(`vault:  ${vault}\n`);
 
-// CreateVaultArgs takes positional args, in this order:
-const args = new CreateVaultArgs(
-  VAULT.name,
-  VAULT.description,
-  leaderAddress,
-  Uint16Array.from(VAULT.depositAssets.map(assetId)),
-  assetId(VAULT.withdrawAsset),
-  VAULT.lockupHours,
-  VAULT.whitelist,
-  VAULT.profitSharePct,
-  VAULT.withdrawalFeeBps,
-  VAULT.depositLimit,
-);
-
 // sendCallMessage builds, signs, and submits the tx. `status` is the queue
 // state ("submitted"); the actual execution result is in `receipt.result`.
-const created = await client.sendCallMessage(User.createVault(args));
+const created = await client.sendCallMessage(User.createVault({
+  name: VAULT.name,
+  description: VAULT.description,
+  leader: leaderAddress,
+  depositAssetIds: VAULT.depositAssets.map(assetId),
+  withdrawAssetId: assetId(VAULT.withdrawAsset),
+  withdrawLockupPeriodHours: VAULT.lockupHours,
+  whitelistDeposits: VAULT.whitelist,
+  profitSharePercentage: VAULT.profitSharePct,
+  withdrawalFeeBps: VAULT.withdrawalFeeBps,
+  depositLimit: VAULT.depositLimit,
+}));
 console.log(`create: ${created.receipt?.result ?? created.status} (${created.id})`);
 
 // Whitelisting only applies when the vault was created with `whitelist: true`
@@ -88,12 +84,16 @@ if (WHITELIST_DEPOSITORS.length > 0 && !VAULT.whitelist) {
 }
 if (VAULT.whitelist) {
   for (const depositor of WHITELIST_DEPOSITORS) {
-    const res = await client.sendCallMessage(Vault.whitelistDepositor(vault, depositor));
+    const res = await client.sendCallMessage(
+      Vault.whitelistDepositor({ vaultAddress: vault, userAddress: depositor }),
+    );
     console.log(`whitelist ${depositor}: ${res.receipt?.result ?? res.status} (${res.id})`);
   }
 }
 
 if (delegate) {
-  const res = await client.sendCallMessage(Vault.delegateVaultUserV1(vault, delegate, "delegate", 0));
+  const res = await client.sendCallMessage(
+    Vault.delegateVaultUserV1({ vaultAddress: vault, delegate, name: "delegate", flags: 0 }),
+  );
   console.log(`delegate ${delegate}: ${res.receipt?.result ?? res.status} (${res.id})`);
 }

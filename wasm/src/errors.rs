@@ -1,5 +1,11 @@
-use bullet_rust_sdk::{ApiErrorResponse, ManagedWsError, SDKError, WSErrors};
+use bullet_rust_sdk::SDKError;
+#[cfg(feature = "full")]
+use bullet_rust_sdk::{ApiErrorResponse, ManagedWsError, WSErrors};
 use js_sys::{Object, Reflect};
+#[cfg(feature = "full")]
+use serde::Serialize;
+#[cfg(feature = "full")]
+use serde_wasm_bindgen::Serializer;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(raw_module = "./bullet-sdk-error.js")]
@@ -14,8 +20,11 @@ extern "C" {
 /// Frontend-facing category attached to `BulletSdkError.kind`.
 #[derive(Clone, Copy)]
 enum WasmErrorKind {
+    #[cfg(feature = "full")]
     Api,
+    #[cfg(feature = "full")]
     Http,
+    #[cfg(feature = "full")]
     Websocket,
     Validation,
     Serialization,
@@ -26,8 +35,11 @@ enum WasmErrorKind {
 impl WasmErrorKind {
     fn as_str(self) -> &'static str {
         match self {
+            #[cfg(feature = "full")]
             WasmErrorKind::Api => "api",
+            #[cfg(feature = "full")]
             WasmErrorKind::Http => "http",
+            #[cfg(feature = "full")]
             WasmErrorKind::Websocket => "websocket",
             WasmErrorKind::Validation => "validation",
             WasmErrorKind::Serialization => "serialization",
@@ -61,6 +73,10 @@ impl WasmError {
             error_id: None,
             retryable: false,
         }
+    }
+
+    pub(crate) fn validation(msg: impl std::fmt::Display) -> Self {
+        Self::new(msg).with_kind(WasmErrorKind::Validation)
     }
 
     fn with_kind(mut self, kind: WasmErrorKind) -> Self {
@@ -102,7 +118,7 @@ impl From<SDKError> for WasmError {
     fn from(e: SDKError) -> Self {
         let retryable = e.is_retryable();
         let kind = match &e {
-            SDKError::InvalidNetwork | SDKError::InvalidNetworkUrl => WasmErrorKind::Network,
+            SDKError::InvalidNetworkUrl => WasmErrorKind::Network,
             SDKError::InvalidPrivateKey(_)
             | SDKError::MissingKeypair
             | SDKError::InvalidSchemaResponse(_)
@@ -119,8 +135,11 @@ impl From<SDKError> for WasmError {
             SDKError::JsonSerializeError(_)
             | SDKError::StringParseError(_)
             | SDKError::SerializationError(_) => WasmErrorKind::Serialization,
+            #[cfg(feature = "full")]
             SDKError::HttpError(_) => WasmErrorKind::Http,
+            #[cfg(feature = "full")]
             SDKError::ApiError(_) => WasmErrorKind::Api,
+            #[cfg(feature = "full")]
             SDKError::WebsocketError(_) => WasmErrorKind::Websocket,
             _ => WasmErrorKind::Unknown,
         };
@@ -128,12 +147,14 @@ impl From<SDKError> for WasmError {
         let mut err = WasmError::new(e.to_string()).with_kind(kind);
         err.retryable = retryable;
 
+        #[cfg(feature = "full")]
         if let Some(api_error) = e.api_error() {
             err.status = Some(api_error.status);
-            err.details = api_error
-                .details
-                .as_ref()
-                .map(|details| serde_wasm_bindgen::to_value(details).unwrap_or(JsValue::NULL));
+            err.details = api_error.details.as_ref().map(|details| {
+                details
+                    .serialize(&Serializer::json_compatible())
+                    .unwrap_or(JsValue::NULL)
+            });
             err.error_id = api_error.error_id.clone();
         }
 
@@ -141,12 +162,14 @@ impl From<SDKError> for WasmError {
     }
 }
 
+#[cfg(feature = "full")]
 impl From<bullet_rust_sdk::codegen::Error<ApiErrorResponse>> for WasmError {
     fn from(e: bullet_rust_sdk::codegen::Error<ApiErrorResponse>) -> Self {
         WasmError::from(SDKError::from(e))
     }
 }
 
+#[cfg(feature = "full")]
 impl From<reqwest::Error> for WasmError {
     fn from(e: reqwest::Error) -> Self {
         let retryable = e.is_timeout() || e.is_request();
@@ -156,12 +179,14 @@ impl From<reqwest::Error> for WasmError {
     }
 }
 
+#[cfg(feature = "full")]
 impl From<WSErrors> for WasmError {
     fn from(e: WSErrors) -> Self {
         WasmError::from(SDKError::from(e))
     }
 }
 
+#[cfg(feature = "full")]
 impl From<ManagedWsError> for WasmError {
     fn from(e: ManagedWsError) -> Self {
         WasmError::new(e).with_kind(WasmErrorKind::Websocket)
@@ -171,6 +196,12 @@ impl From<ManagedWsError> for WasmError {
 impl From<serde_json::Error> for WasmError {
     fn from(e: serde_json::Error) -> Self {
         WasmError::new(e).with_kind(WasmErrorKind::Serialization)
+    }
+}
+
+impl From<serde_wasm_bindgen::Error> for WasmError {
+    fn from(e: serde_wasm_bindgen::Error) -> Self {
+        WasmError::new(e).with_kind(WasmErrorKind::Validation)
     }
 }
 

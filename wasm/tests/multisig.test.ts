@@ -43,12 +43,12 @@ describe('MultisigConfig', () => {
     const keys = new MultisigConfig(2, fixedKeys()).pubkeys();
 
     for (let i = 1; i < keys.length; i++) {
-      expect(Buffer.compare(Buffer.from(keys[i - 1]), Buffer.from(keys[i]))).toBeLessThan(0);
+      expect(Buffer.compare(Buffer.from(keys[i - 1]!), Buffer.from(keys[i]!))).toBeLessThan(0);
     }
   });
 
   test('rejects invalid configurations', () => {
-    const [k1, k2] = fixedKeys();
+    const [k1, k2] = fixedKeys() as [Uint8Array, Uint8Array, Uint8Array];
     expect(() => new MultisigConfig(1, [k1])).toThrow();          // too few signers
     expect(() => new MultisigConfig(0, [k1, k2])).toThrow();      // zero threshold
     expect(() => new MultisigConfig(3, [k1, k2])).toThrow();      // threshold > signers
@@ -95,19 +95,22 @@ describe('SolanaLedgerMultisigTransaction', () => {
   test('collects signatures up to the threshold and serializes', async () => {
     const { keypairs, tx } = await buildMultisigTx();
 
+    const kp0 = keypairs[0]!;
+    const kp1 = keypairs[1]!;
+
     expect(tx.isComplete()).toBe(false);
     expect(() => tx.toBase64()).toThrow();
 
     tx.addSignature(
-      new Uint8Array(keypairs[0].publicKey()),
-      new Uint8Array(keypairs[0].sign(tx.signableBytes())),
+      new Uint8Array(kp0.publicKey()),
+      new Uint8Array(kp0.sign(tx.signableBytes())),
     );
     expect(tx.signatureCount()).toBe(1);
     expect(tx.isComplete()).toBe(false);
 
     tx.addSignature(
-      new Uint8Array(keypairs[1].publicKey()),
-      new Uint8Array(keypairs[1].sign(tx.signableBytes())),
+      new Uint8Array(kp1.publicKey()),
+      new Uint8Array(kp1.sign(tx.signableBytes())),
     );
     expect(tx.signatureCount()).toBe(2);
     expect(tx.isComplete()).toBe(true);
@@ -126,20 +129,21 @@ describe('SolanaLedgerMultisigTransaction', () => {
       tx.addSignature(new Uint8Array(outsider.publicKey()), new Uint8Array(outsider.sign(signable))),
     ).toThrow();
 
+    const kp0 = keypairs[0]!;
     // Invalid signature from a legitimate signer
     expect(() =>
-      tx.addSignature(new Uint8Array(keypairs[0].publicKey()), new Uint8Array(64).fill(9)),
+      tx.addSignature(new Uint8Array(kp0.publicKey()), new Uint8Array(64).fill(9)),
     ).toThrow();
 
     tx.addSignature(
-      new Uint8Array(keypairs[0].publicKey()),
-      new Uint8Array(keypairs[0].sign(signable)),
+      new Uint8Array(kp0.publicKey()),
+      new Uint8Array(kp0.sign(signable)),
     );
     // Duplicate signer
     expect(() =>
       tx.addSignature(
-        new Uint8Array(keypairs[0].publicKey()),
-        new Uint8Array(keypairs[0].sign(signable)),
+        new Uint8Array(kp0.publicKey()),
+        new Uint8Array(kp0.sign(signable)),
       ),
     ).toThrow();
   });

@@ -59,30 +59,36 @@ jobs:
             --version-input "${{ inputs.version }}" \
             --output "$GITHUB_OUTPUT"
 
-      - name: Install Rust 1.97.0
+      - name: Install Rust 1.100.1
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
 
-      - name: Wait for exact interface and refresh lockfile
+      - name: Wait for exact interfaces and refresh lockfile
         run: |
           set -euo pipefail
           python3 .github/scripts/publish_snapshot.py wait-crate \
             --crate bullet-exchange-interface \
             --version "${{ steps.snapshot.outputs.interface_version }}" \
             --commit "${{ steps.snapshot.outputs.interface_commit }}"
+          python3 .github/scripts/publish_snapshot.py wait-crate \
+            --crate bullet-ws-interface \
+            --version "${{ steps.snapshot.outputs.ws_interface_version }}" \
+            --commit "${{ steps.snapshot.outputs.ws_interface_commit }}"
           cargo generate-lockfile
           test "$(git status --porcelain --untracked-files=all)" = "?? Cargo.lock"
 
       - name: Test exact crate
         env:
           INTERFACE_VERSION: ${{ steps.snapshot.outputs.interface_version }}
+          WS_INTERFACE_VERSION: ${{ steps.snapshot.outputs.ws_interface_version }}
           VERSION: ${{ steps.snapshot.outputs.version }}
         run: |
           set -euo pipefail
           METADATA=$(cargo metadata --locked --format-version 1)
           test "$(jq -r '.packages[] | select(.name == "bullet-rust-sdk") | .version' <<< "$METADATA")" = "$VERSION"
           test "$(jq -r --arg version "$INTERFACE_VERSION" '[.packages[] | select(.name == "bullet-exchange-interface" and .version == $version and (.source | startswith("registry+")))] | length' <<< "$METADATA")" = 1
+          test "$(jq -r --arg version "$WS_INTERFACE_VERSION" '[.packages[] | select(.name == "bullet-ws-interface" and .version == $version and (.source | startswith("registry+")))] | length' <<< "$METADATA")" = 1
           cargo test --locked -p bullet-rust-sdk
           cargo publish --locked --allow-dirty --dry-run -p bullet-rust-sdk
 

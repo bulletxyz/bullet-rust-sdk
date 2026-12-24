@@ -26,7 +26,7 @@ use crate::sub_account::MAX_SUB_ACCOUNT_INDEX;
 /// picks the destination bucket — `Bank` for the wallet, or an exchange balance.
 ///
 /// Returns bytes, not a `Result<_, TooLong>`: a v1 memo is at most 38 bytes against
-/// a 256-byte limit, so there is no length to fail on. [`memo_fits_well_within_the_limit`]
+/// a 256-byte limit, so there is no length to fail on. `memo_fits_well_within_the_limit`
 /// pins that, and is the test to look at if a future version grows the format.
 ///
 /// `sub_account_index` is a `u32` rather than a `u8` so that a JS caller naming

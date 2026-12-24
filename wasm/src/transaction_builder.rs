@@ -11,29 +11,45 @@ use bullet_exchange_interface::address::Address;
 use bullet_exchange_interface::decimals::PositiveDecimal;
 use bullet_exchange_interface::message::*;
 use bullet_exchange_interface::time::UnixTimestampMicros;
-use bullet_exchange_interface::transaction::{
-    Amount, Gas, RuntimeCall, Transaction as RustSignedTransaction, WarpBytes32, warp,
-};
+#[cfg(feature = "full")]
+use bullet_exchange_interface::transaction::Transaction as RustSignedTransaction;
+use bullet_exchange_interface::transaction::{Amount, Gas, RuntimeCall, WarpBytes32, warp};
+#[cfg(feature = "full")]
 use bullet_exchange_interface::types::{
-    AdminType, AssetId, ClientOrderId, DegenMarketStatus, FeeTier, MarginDiscount, MarketId,
-    MarketTradingStatus, OrderId, OrderType, Side, SpotCollateralTransferDirection, TokenId,
-    TradingCreditsUpdateType, TradingMode, TriggerDirection, TriggerOrderId, TriggerPriceCondition,
-    TwapId,
+    AdminType, AssetId, BalanceBucket, ClientOrderId, DegenMarketStatus, FeeTier, MarginDiscount,
+    MarketId, MarketTradingStatus, OrderId, OrderType, Side, SpotCollateralTransferDirection,
+    TokenId, TradingCreditsUpdateType, TradingMode, TriggerDirection, TriggerOrderId,
+    TriggerPriceCondition, TwapId,
 };
+#[cfg(not(feature = "full"))]
+use bullet_exchange_interface::types::{
+    AssetId, BalanceBucket, ClientOrderId, MarketId, OrderId, OrderType, Side,
+    SpotCollateralTransferDirection, TradingMode, TriggerDirection, TriggerOrderId,
+    TriggerPriceCondition, TwapId,
+};
+#[cfg(feature = "full")]
+use bullet_rust_sdk::Transaction as RustTransaction;
+#[cfg(feature = "full")]
 use bullet_rust_sdk::types::CallMessage;
 use bullet_rust_sdk::{
     SolanaLedgerTransaction as RustSolanaLedgerTransaction,
-    SolanaOffchainTransaction as RustSolanaOffchainTransaction, Transaction as RustTransaction,
-    UniquenessData, UnsignedTransaction,
+    SolanaOffchainTransaction as RustSolanaOffchainTransaction, UniquenessData,
+    UnsignedTransaction, build_solana_ledger_signable_bytes as rust_build_ledger_signable_bytes,
+    extract_message_id_from_events_json,
 };
+use js_sys::{Array, Object, Reflect};
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer};
 use wasm_bindgen::prelude::*;
 
+#[cfg(feature = "full")]
 use crate::client::WasmTradingApi;
-use crate::errors::WasmResult;
+use crate::errors::{WasmError, WasmResult};
+#[cfg(feature = "full")]
 use crate::generated::WasmSubmitTxResponse;
+#[cfg(feature = "full")]
 use crate::keypair::WasmKeypair;
+use crate::tx_context::WasmTxContext;
 
 fn parse_addr(s: &str) -> Result<Address, String> {
     s.parse()
@@ -79,11 +95,17 @@ fn parse_dec(s: &str) -> Result<PositiveDecimal, String> {
     PositiveDecimal::from_str(s).map_err(|e| format!("{e:?}"))
 }
 
+#[cfg(feature = "full")]
 fn parse_surrogate_dec(
     s: &str,
 ) -> Result<bullet_exchange_interface::decimals::SurrogateDecimal, String> {
     use bullet_exchange_interface::decimals::SurrogateDecimal;
     SurrogateDecimal::from_str(s).map_err(|e| format!("{e:?}"))
+}
+
+#[cfg(feature = "full")]
+fn parse_token_id(s: &str) -> Result<TokenId, String> {
+    TokenId::from_str(s).map_err(|e| format!("{e:?}"))
 }
 
 fn from_json<T: serde::de::DeserializeOwned>(json: &str) -> Result<T, String> {
@@ -100,52 +122,209 @@ pub struct WasmCallMessage {
     pub(crate) inner: RuntimeCall,
 }
 
-/// A typed degen trade action.
-///
-/// Construct with a static `open` or `close` factory, then pass it to `User.degenTrade(...)`.
-#[wasm_bindgen(js_name = DegenAction)]
-pub struct WasmDegenAction {
-    pub(crate) inner: DegenAction,
+/// Implemented for generated `Js*` argument structs so unknown JS keys are rejected at runtime.
+pub(crate) trait StrictJsArgs: serde::de::DeserializeOwned {
+    fn validate_keys(value: &JsValue) -> WasmResult<()>;
 }
 
-#[wasm_bindgen(js_class = DegenAction)]
-impl WasmDegenAction {
-    /// Queue a degen open against the market's degen vault; it fills at the Degen price of a
-    /// later run.
-    /// @param {string} size - Non-zero, lot-size-aligned position size.
-    /// @param {Side} side - `Bid` opens a long; `Ask` opens a short.
-    /// @param {string} amountToTransfer - Margin in USDC (at least 1), taken from the cross balance.
-    /// @returns {DegenAction}
-    /// @example
-    /// ```js
-    /// const action = DegenAction.open("5", Side.Bid, "10");
-    /// const message = User.degenTrade(7, action);
-    /// ```
-    pub fn open(
-        size: &str,
-        side: WasmSide,
-        amount_to_transfer: &str,
-    ) -> WasmResult<WasmDegenAction> {
-        Ok(WasmDegenAction {
-            inner: DegenAction::Open {
-                size: parse_degen_open_size(size)?,
-                side: side.into_domain(),
-                amount_to_transfer: parse_dec(amount_to_transfer)?,
-            },
-        })
+impl<T: StrictJsArgs> StrictJsArgs for Vec<T> {
+    fn validate_keys(value: &JsValue) -> WasmResult<()> {
+        if let Some(arr) = value.dyn_ref::<Array>() {
+            for item in arr.iter() {
+                T::validate_keys(&item)?;
+            }
+        }
+        Ok(())
     }
+}
 
-    /// Queue a close of the market's degen position; it settles at the Degen price of a later
-    /// run.
-    /// @returns {DegenAction}
-    pub fn close() -> WasmDegenAction {
-        WasmDegenAction {
-            inner: DegenAction::Close,
+pub(crate) fn validate_object_keys(
+    value: &JsValue,
+    allowed: &[&str],
+    context: &str,
+) -> WasmResult<()> {
+    if !value.is_object() || Array::is_array(value) {
+        return Ok(());
+    }
+    let keys = Object::keys(value.unchecked_ref::<Object>());
+    for key in keys.iter() {
+        if let Some(name) = key.as_string()
+            && !allowed.contains(&name.as_str())
+        {
+            return Err(WasmError::validation(format!(
+                "unknown field `{name}` in {context}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn parse_required_args<T: StrictJsArgs>(args: JsValue) -> WasmResult<T> {
+    T::validate_keys(&args)?;
+    Ok(serde_wasm_bindgen::from_value(args)?)
+}
+
+fn parse_optional_args<T: StrictJsArgs + Default>(args: Option<JsValue>) -> WasmResult<T> {
+    match args {
+        None => Ok(T::default()),
+        Some(value) => {
+            T::validate_keys(&value)?;
+            Ok(serde_wasm_bindgen::from_value(value)?)
         }
     }
 }
 
-fn parse_degen_open_size(size: &str) -> WasmResult<PositiveDecimal> {
+#[cfg(feature = "full")]
+#[allow(dead_code)]
+struct JsBytes(Vec<u8>);
+
+#[cfg(feature = "full")]
+impl<'de> Deserialize<'de> for JsBytes {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct BytesVisitor;
+        impl<'de> Visitor<'de> for BytesVisitor {
+            type Value = JsBytes;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a Uint8Array, ArrayBuffer, or byte array")
+            }
+
+            fn visit_byte_buf<E: de::Error>(self, v: Vec<u8>) -> Result<Self::Value, E> {
+                Ok(JsBytes(v))
+            }
+
+            fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                Ok(JsBytes(v.to_vec()))
+            }
+
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::new();
+                while let Some(byte) = seq.next_element::<u8>()? {
+                    out.push(byte);
+                }
+                Ok(JsBytes(out))
+            }
+        }
+
+        deserializer.deserialize_bytes(BytesVisitor)
+    }
+}
+
+#[wasm_bindgen(typescript_custom_section)]
+const TS_BALANCE_BUCKET: &'static str = r#"export type BalanceBucket =
+  | { type: "bank" }
+  | { type: "cross" }
+  | { type: "spot" }
+  | { type: "iso"; marketId: number }
+  | { type: "usdcBorrowLendPool" }
+  | { type: "usdcPnlPool" }
+  | { type: "usdcInsuranceFund" }
+  | { type: "degenQueue"; marketId: number };
+"#;
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum JsBalanceBucket {
+    Bank {},
+    Cross {},
+    Spot {},
+    Iso {
+        #[serde(rename = "marketId")]
+        market_id: f64,
+    },
+    UsdcBorrowLendPool {},
+    UsdcPnlPool {},
+    UsdcInsuranceFund {},
+    DegenQueue {
+        #[serde(rename = "marketId")]
+        market_id: f64,
+    },
+}
+
+pub(crate) fn parse_exact_u16(value: f64, field: &str) -> Result<u16, String> {
+    if !value.is_finite() || value.fract() != 0.0 || value < 0.0 || value > f64::from(u16::MAX) {
+        return Err(format!(
+            "{field} must be a whole number in 0..={}, got {value}",
+            u16::MAX
+        ));
+    }
+    Ok(value as u16)
+}
+
+impl JsBalanceBucket {
+    pub(crate) fn into_domain(self) -> Result<BalanceBucket, String> {
+        match self {
+            JsBalanceBucket::Bank {} => Ok(BalanceBucket::Bank),
+            JsBalanceBucket::Cross {} => Ok(BalanceBucket::Cross),
+            JsBalanceBucket::Spot {} => Ok(BalanceBucket::Spot),
+            JsBalanceBucket::Iso { market_id } => Ok(BalanceBucket::Iso(MarketId(
+                parse_exact_u16(market_id, "marketId")?,
+            ))),
+            JsBalanceBucket::UsdcBorrowLendPool {} => Ok(BalanceBucket::UsdcBorrowLendPool),
+            JsBalanceBucket::UsdcPnlPool {} => Ok(BalanceBucket::UsdcPnlPool),
+            JsBalanceBucket::UsdcInsuranceFund {} => Ok(BalanceBucket::UsdcInsuranceFund),
+            JsBalanceBucket::DegenQueue { market_id } => Ok(BalanceBucket::DegenQueue(MarketId(
+                parse_exact_u16(market_id, "marketId")?,
+            ))),
+        }
+    }
+}
+
+impl StrictJsArgs for JsBalanceBucket {
+    fn validate_keys(value: &JsValue) -> WasmResult<()> {
+        if !value.is_object() || Array::is_array(value) {
+            return Ok(());
+        }
+        let kind = Reflect::get(value, &JsValue::from_str("type"))
+            .ok()
+            .and_then(|v| v.as_string());
+        let allowed: &[&str] = match kind.as_deref() {
+            Some("iso" | "degenQueue") => &["type", "marketId"],
+            _ => &["type"],
+        };
+        validate_object_keys(value, allowed, "BalanceBucket")
+    }
+}
+
+#[wasm_bindgen(typescript_custom_section)]
+const TS_DEGEN_ACTION: &'static str = r#"export type DegenAction =
+  | { type: "open"; size: string; side: Side; amountToTransfer: string }
+  | { type: "close" };
+"#;
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+enum JsDegenAction {
+    Open {
+        size: String,
+        side: JsSide,
+        #[serde(rename = "amountToTransfer")]
+        amount_to_transfer: String,
+    },
+    Close {},
+}
+
+impl JsDegenAction {
+    fn into_domain(self) -> Result<DegenAction, String> {
+        match self {
+            JsDegenAction::Open {
+                size,
+                side,
+                amount_to_transfer,
+            } => Ok(DegenAction::Open {
+                size: parse_degen_open_size(&size)?,
+                side: side.into_domain(),
+                amount_to_transfer: parse_dec(&amount_to_transfer)?,
+            }),
+            JsDegenAction::Close {} => Ok(DegenAction::Close),
+        }
+    }
+}
+
+fn parse_degen_open_size(size: &str) -> Result<PositiveDecimal, String> {
     let size = parse_dec(size)?;
     if size.is_zero() {
         return Err("degen open size must be non-zero".into());
@@ -157,31 +336,76 @@ fn parse_degen_open_size(size: &str) -> WasmResult<PositiveDecimal> {
 // `WasmCallMessage` instances. Generated from the Transaction schema by build.rs.
 include!(concat!(env!("OUT_DIR"), "/call_message_factories.rs"));
 
-#[cfg(test)]
+#[cfg(all(test, feature = "full"))]
 mod call_message_factory_tests {
     use super::*;
     use serde_json::json;
 
     #[test]
-    fn generated_wrapper_array_docs_preserve_element_types() {
+    fn generated_interfaces_and_enums_use_plain_objects_and_string_unions() {
         let generated = include_str!(concat!(env!("OUT_DIR"), "/call_message_factories.rs"));
 
-        assert!(generated.contains("///@param {Array<NewOrderArgs>} orders"));
-        assert!(
-            generated.contains("///@param {Array<BackstopLiquidatePerpPositionArgs>} [positions]")
+        assert!(generated.contains(r#"export type Side = \"Bid\" | \"Ask\";"#));
+        assert!(generated.contains("export interface NewOrderArgs {"));
+        assert!(generated.contains("export interface UserPlaceOrdersArgs {"));
+        assert!(generated.contains("orders: Array<NewOrderArgs>;"));
+        assert!(generated.contains("positions?: Array<BackstopLiquidatePerpPositionArgs> | null;"));
+        assert!(!generated.contains("export interface UserCreateVaultArgs"));
+        assert!(generated.contains(r#"unchecked_param_type = "CreateVaultArgs""#));
+        assert!(generated.contains("balance: BalanceBucket;"));
+        assert!(!generated.contains("Array<any>"));
+    }
+
+    #[test]
+    fn balance_bucket_serializes_and_validates_market_id() {
+        let iso: JsBalanceBucket = serde_json::from_value(json!({ "type": "iso", "marketId": 42 }))
+            .expect("valid iso bucket");
+        assert_eq!(
+            serde_json::to_value(iso.into_domain().expect("valid iso domain"))
+                .expect("serialize balance bucket"),
+            json!({ "iso": 42 })
         );
-        assert!(!generated.contains("///@param {Array<any>}"));
+
+        let cross: JsBalanceBucket =
+            serde_json::from_value(json!({ "type": "cross" })).expect("valid cross bucket");
+        assert_eq!(
+            serde_json::to_value(cross.into_domain().expect("valid cross domain"))
+                .expect("serialize balance bucket"),
+            json!("cross")
+        );
+
+        let bad_iso: JsBalanceBucket =
+            serde_json::from_value(json!({ "type": "iso", "marketId": 1.5 }))
+                .expect("syntactically valid json");
+        assert!(bad_iso.into_domain().is_err());
+
+        let overflow_iso: JsBalanceBucket =
+            serde_json::from_value(json!({ "type": "iso", "marketId": 65536 }))
+                .expect("syntactically valid json");
+        assert!(overflow_iso.into_domain().is_err());
+
+        assert!(parse_exact_u16(f64::NAN, "marketId").is_err());
+        assert!(parse_exact_u16(f64::INFINITY, "marketId").is_err());
+        assert!(parse_exact_u16(-1.0, "marketId").is_err());
     }
 
     #[test]
     fn degen_trade_open_serializes_exact_runtime_call() {
-        let action = WasmDegenAction::open("2.5", WasmSide::Ask, "9.75")
-            .unwrap_or_else(|_| panic!("valid degen open action"));
-        let call = User::degen_trade(7, action, None)
-            .unwrap_or_else(|_| panic!("valid degen open message"));
+        let action: JsDegenAction = serde_json::from_value(json!({
+            "type": "open",
+            "size": "2.5",
+            "side": "Ask",
+            "amountToTransfer": "9.75",
+        }))
+        .expect("valid degen open action");
+        let call = RuntimeCall::Exchange(CallMessage::User(UserAction::DegenTrade {
+            market_id: MarketId(7),
+            action: action.into_domain().expect("valid degen open domain"),
+            sub_account_index: None,
+        }));
 
         assert_eq!(
-            serde_json::to_value(&call.inner).expect("serialize runtime call"),
+            serde_json::to_value(&call).expect("serialize runtime call"),
             json!({
                 "exchange": {
                     "user": {
@@ -203,19 +427,56 @@ mod call_message_factory_tests {
     }
 
     #[test]
-    fn degen_trade_open_rejects_zero_size() {
-        assert!(WasmDegenAction::open("0", WasmSide::Bid, "10").is_err());
-        assert!(WasmDegenAction::open("0.0", WasmSide::Ask, "10").is_err());
+    fn degen_trade_open_rejects_zero_size_and_unknown_fields() {
+        let zero: JsDegenAction = serde_json::from_value(json!({
+            "type": "open",
+            "size": "0",
+            "side": "Bid",
+            "amountToTransfer": "10",
+        }))
+        .expect("syntactically valid json");
+        assert!(zero.into_domain().is_err());
+
+        let zero_dec: JsDegenAction = serde_json::from_value(json!({
+            "type": "open",
+            "size": "0.0",
+            "side": "Ask",
+            "amountToTransfer": "10",
+        }))
+        .expect("syntactically valid json");
+        assert!(zero_dec.into_domain().is_err());
+
+        assert!(
+            serde_json::from_value::<JsDegenAction>(json!({
+                "type": "open",
+                "size": "1",
+                "side": "Bid",
+                "amountToTransfer": "10",
+                "extra": true,
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<JsDegenAction>(json!({
+                "type": "close",
+                "extra": true,
+            }))
+            .is_err()
+        );
     }
 
     #[test]
     fn degen_trade_close_serializes_exact_runtime_call() {
-        let action = WasmDegenAction::close();
-        let call = User::degen_trade(7, action, Some(2))
-            .unwrap_or_else(|_| panic!("valid degen close message"));
+        let action: JsDegenAction =
+            serde_json::from_value(json!({ "type": "close" })).expect("valid degen close action");
+        let call = RuntimeCall::Exchange(CallMessage::User(UserAction::DegenTrade {
+            market_id: MarketId(7),
+            action: action.into_domain().expect("valid degen close domain"),
+            sub_account_index: Some(2),
+        }));
 
         assert_eq!(
-            serde_json::to_value(&call.inner).expect("serialize runtime call"),
+            serde_json::to_value(&call).expect("serialize runtime call"),
             json!({
                 "exchange": {
                     "user": {
@@ -236,32 +497,64 @@ mod call_message_factory_tests {
 struct WasmWarpTransferRemoteArgs {
     #[serde(alias = "warp_route")]
     warp_route: String,
-    amount: WasmWarpAmount,
+    amount: JsU128,
     #[serde(alias = "destination_domain")]
     destination_domain: u32,
     #[serde(alias = "gas_payment_limit")]
-    gas_payment_limit: WasmWarpAmount,
+    gas_payment_limit: JsU128,
     recipient: String,
     relayer: Option<WasmRelayerInput>,
 }
 
-struct WasmWarpAmount(Amount);
+impl StrictJsArgs for WasmWarpTransferRemoteArgs {
+    fn validate_keys(value: &JsValue) -> WasmResult<()> {
+        if !value.is_object() || Array::is_array(value) {
+            return Ok(());
+        }
+        validate_object_keys(
+            value,
+            &[
+                "warpRoute",
+                "amount",
+                "destinationDomain",
+                "gasPaymentLimit",
+                "recipient",
+                "relayer",
+            ],
+            "WarpTransferRemoteArgs",
+        )?;
+        if let Ok(relayer) = Reflect::get(value, &JsValue::from_str("relayer"))
+            && relayer.is_object()
+            && !relayer.is_null()
+            && !Array::is_array(&relayer)
+        {
+            validate_object_keys(
+                &relayer,
+                &["Standard", "standard", "Vm", "vm"],
+                "WarpTransferRemoteArgs.relayer",
+            )?;
+        }
+        Ok(())
+    }
+}
+
+struct JsU128(u128);
 
 const MAX_SAFE_JS_INTEGER: f64 = 9_007_199_254_740_991.0;
 
-impl<'de> Deserialize<'de> for WasmWarpAmount {
+impl<'de> Deserialize<'de> for JsU128 {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
-        deserializer.deserialize_any(WasmWarpAmountVisitor)
+        deserializer.deserialize_any(JsU128Visitor)
     }
 }
 
-struct WasmWarpAmountVisitor;
+struct JsU128Visitor;
 
-impl<'de> Visitor<'de> for WasmWarpAmountVisitor {
-    type Value = WasmWarpAmount;
+impl<'de> Visitor<'de> for JsU128Visitor {
+    type Value = JsU128;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("a u128 amount as a decimal string, bigint, or safe integer number")
@@ -271,10 +564,7 @@ impl<'de> Visitor<'de> for WasmWarpAmountVisitor {
     where
         E: de::Error,
     {
-        value
-            .parse::<u128>()
-            .map(|value| WasmWarpAmount(Amount(value)))
-            .map_err(E::custom)
+        value.parse::<u128>().map(JsU128).map_err(E::custom)
     }
 
     fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
@@ -288,14 +578,14 @@ impl<'de> Visitor<'de> for WasmWarpAmountVisitor {
     where
         E: de::Error,
     {
-        Ok(WasmWarpAmount(Amount(value as u128)))
+        Ok(JsU128(value as u128))
     }
 
     fn visit_u128<E>(self, value: u128) -> Result<Self::Value, E>
     where
         E: de::Error,
     {
-        Ok(WasmWarpAmount(Amount(value)))
+        Ok(JsU128(value))
     }
 
     fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
@@ -310,7 +600,7 @@ impl<'de> Visitor<'de> for WasmWarpAmountVisitor {
                 "amount number exceeds JavaScript safe integer range; pass a decimal string",
             ));
         }
-        Ok(WasmWarpAmount(Amount(value as u128)))
+        Ok(JsU128(value as u128))
     }
 }
 
@@ -319,11 +609,11 @@ mod tests {
     use serde::de::Visitor as _;
     use serde::de::value::Error;
 
-    use super::{MAX_SAFE_JS_INTEGER, WasmWarpAmountVisitor};
+    use super::{JsU128Visitor, MAX_SAFE_JS_INTEGER};
 
     #[test]
     fn warp_amount_rejects_unsafe_f64_numbers() {
-        let err = match WasmWarpAmountVisitor.visit_f64::<Error>(MAX_SAFE_JS_INTEGER + 1.0) {
+        let err = match JsU128Visitor.visit_f64::<Error>(MAX_SAFE_JS_INTEGER + 1.0) {
             Ok(_) => panic!("unsafe JS number should be rejected"),
             Err(err) => err,
         };
@@ -333,11 +623,11 @@ mod tests {
 
     #[test]
     fn warp_amount_accepts_safe_f64_numbers() {
-        let amount = WasmWarpAmountVisitor
+        let amount = JsU128Visitor
             .visit_f64::<Error>(MAX_SAFE_JS_INTEGER)
             .expect("safe JS number should be accepted");
 
-        assert_eq!(amount.0.0, MAX_SAFE_JS_INTEGER as u128);
+        assert_eq!(amount.0, MAX_SAFE_JS_INTEGER as u128);
     }
 }
 
@@ -368,6 +658,17 @@ impl WasmRelayerInput {
     }
 }
 
+#[wasm_bindgen(typescript_custom_section)]
+const TS_WARP_TRANSFER_REMOTE_ARGS: &'static str = r#"export interface WarpTransferRemoteArgs {
+  warpRoute: string;
+  amount: string | number | bigint;
+  destinationDomain: number;
+  gasPaymentLimit: string | number | bigint;
+  recipient: string;
+  relayer?: { Standard: string } | { Vm: string } | string | null;
+}
+"#;
+
 /// Warp bridge operations.
 #[wasm_bindgen]
 pub struct Warp;
@@ -375,10 +676,8 @@ pub struct Warp;
 #[wasm_bindgen]
 impl Warp {
     /// Create a remote warp transfer runtime call.
-    /// @param {{warpRoute: string, amount: string | number, destinationDomain: number,
-    /// gasPaymentLimit: string | number, recipient: string, relayer?: {Standard: string} | {Vm:
-    /// string} | string | null}} args - Transfer arguments. Use decimal strings for amounts
-    /// above `Number.MAX_SAFE_INTEGER`.
+    /// @param {WarpTransferRemoteArgs} args - Transfer arguments. Use decimal strings or bigints
+    /// for amounts above `Number.MAX_SAFE_INTEGER`.
     /// @returns {CallMessage}
     /// @example
     /// ```js
@@ -393,29 +692,101 @@ impl Warp {
     /// const unsigned = Transaction.builder().callMessage(call).buildUnsigned(client);
     /// ```
     #[wasm_bindgen(js_name = transferRemote)]
-    pub fn transfer_remote(args: JsValue) -> WasmResult<WasmCallMessage> {
-        let args: WasmWarpTransferRemoteArgs =
-            serde_wasm_bindgen::from_value(args).map_err(|e| e.to_string())?;
+    pub fn transfer_remote(
+        #[wasm_bindgen(unchecked_param_type = "WarpTransferRemoteArgs")] args: JsValue,
+    ) -> WasmResult<WasmCallMessage> {
+        let args: WasmWarpTransferRemoteArgs = parse_required_args(args)?;
         let relayer = args
             .relayer
             .map(WasmRelayerInput::into_address)
-            .transpose()?;
+            .transpose()
+            .map_err(WasmError::validation)?;
 
         Ok(WasmCallMessage {
             inner: RuntimeCall::Warp(warp::CallMessage::TransferRemote {
                 warp_route: parse_warp_bytes32(&args.warp_route)
-                    .map_err(|e| format!("warpRoute: {e}"))?,
+                    .map_err(|e| WasmError::validation(format!("warpRoute: {e}")))?,
                 destination_domain: args.destination_domain,
                 recipient: parse_warp_bytes32(&args.recipient)
-                    .map_err(|e| format!("recipient: {e}"))?,
-                amount: args.amount.0,
+                    .map_err(|e| WasmError::validation(format!("recipient: {e}")))?,
+                amount: Amount(args.amount.0),
                 relayer,
-                gas_payment_limit: args.gas_payment_limit.0,
+                gas_payment_limit: Amount(args.gas_payment_limit.0),
             }),
         })
     }
 }
 
+/// Extract a Hyperlane message id (`0x`-prefixed bytes32 hex) from a JSON array of submit events.
+/// @param {string} eventsJson - JSON-encoded array of `{ key, value }` event objects.
+/// @returns {string | undefined}
+#[wasm_bindgen(js_name = extractMessageId)]
+pub fn extract_message_id(events_json: &str) -> WasmResult<Option<String>> {
+    Ok(extract_message_id_from_events_json(events_json)?)
+}
+
+/// Prepend the 85-byte Solana off-chain preamble for a single signer to UTF-8 JSON message bytes.
+/// @param {Uint8Array} messageBytes - UTF-8 JSON message bytes from `UnsignedTransaction.toMessageBytes()`.
+/// @param {Uint8Array} chainHash - 32-byte chain hash.
+/// @param {Uint8Array} pubKey - 32-byte Solana public key.
+/// @returns {Uint8Array}
+#[wasm_bindgen(js_name = buildSolanaLedgerSignableBytes)]
+pub fn build_solana_ledger_signable_bytes(
+    message_bytes: &[u8],
+    chain_hash: &[u8],
+    pub_key: &[u8],
+) -> WasmResult<Vec<u8>> {
+    let chain_hash: [u8; 32] = crate::utils::to_fixed_bytes(chain_hash, "chainHash")?;
+    let pub_key: [u8; 32] = crate::utils::to_fixed_bytes(pub_key, "public key")?;
+    Ok(rust_build_ledger_signable_bytes(
+        message_bytes,
+        &chain_hash,
+        &pub_key,
+    )?)
+}
+
+/// Borsh-serialize and base64-encode a Solana offchain envelope from raw message bytes.
+/// @param {Uint8Array} messageBytes - UTF-8 JSON message bytes.
+/// @param {Uint8Array} chainHash - 32-byte chain hash.
+/// @param {Uint8Array} signature - 64-byte Ed25519 signature.
+/// @param {Uint8Array} pubKey - 32-byte Solana public key.
+/// @returns {string}
+#[wasm_bindgen(js_name = encodeSolanaOffchainTransaction)]
+pub fn encode_solana_offchain_transaction(
+    message_bytes: &[u8],
+    chain_hash: &[u8],
+    signature: &[u8],
+    pub_key: &[u8],
+) -> WasmResult<String> {
+    let chain_hash: [u8; 32] = crate::utils::to_fixed_bytes(chain_hash, "chainHash")?;
+    let signature: [u8; 64] = crate::utils::to_fixed_bytes(signature, "signature")?;
+    let pub_key: [u8; 32] = crate::utils::to_fixed_bytes(pub_key, "public key")?;
+    Ok(RustSolanaOffchainTransaction::from_message_parts(
+        message_bytes.to_vec(),
+        chain_hash,
+        signature,
+        pub_key,
+    )
+    .to_base64()?)
+}
+
+/// Serialize and base64-encode a Solana Ledger envelope from signable bytes and signature.
+/// @param {Uint8Array} signableBytes - Preamble + JSON message bytes.
+/// @param {Uint8Array} signature - 64-byte Ed25519 signature.
+/// @returns {string}
+#[wasm_bindgen(js_name = encodeSolanaLedgerTransaction)]
+pub fn encode_solana_ledger_transaction(
+    signable_bytes: &[u8],
+    signature: &[u8],
+) -> WasmResult<String> {
+    let signature: [u8; 64] = crate::utils::to_fixed_bytes(signature, "signature")?;
+    Ok(
+        RustSolanaLedgerTransaction::from_signable_bytes(signable_bytes.to_vec(), signature)
+            .to_base64(),
+    )
+}
+
+#[cfg(feature = "full")]
 #[wasm_bindgen(js_class = SubmitTxResponse)]
 impl WasmSubmitTxResponse {
     /// Hyperlane message id emitted by a bridge withdrawal, when present.
@@ -442,11 +813,13 @@ impl WasmSubmitTxResponse {
 ///
 /// Transaction.builder().call(call).buildUnsigned(client);
 /// ```
+#[cfg(feature = "full")]
 #[wasm_bindgen(js_name = RuntimeCall)]
 pub struct WasmRuntimeCall {
     pub(crate) inner: RuntimeCall,
 }
 
+#[cfg(feature = "full")]
 #[wasm_bindgen(js_class = RuntimeCall)]
 impl WasmRuntimeCall {
     /// Wrap a typed [`CallMessage`](WasmCallMessage) (e.g. the result of
@@ -534,6 +907,7 @@ impl WasmUnsignedTransaction {
     /// const display = unsigned.toDisplayMessage();
     /// const signableBytes = unsigned.toLedgerMultisigSignableBytes(config);
     /// ```
+    #[cfg(feature = "full")]
     #[wasm_bindgen(js_name = fromBytes)]
     pub fn from_bytes(
         bytes: &[u8],
@@ -557,6 +931,7 @@ impl WasmUnsignedTransaction {
     /// console.log(unsigned.toDisplayMessage());
     /// const signature = await wallet.signMessage(unsigned.toBytes());
     /// ```
+    #[cfg(feature = "full")]
     #[wasm_bindgen(js_name = toDisplayMessage)]
     pub fn to_display_message(&self) -> WasmResult<String> {
         Ok(self.inner.to_display_message()?)
@@ -586,6 +961,13 @@ impl WasmUnsignedTransaction {
         Ok(self.inner.to_message_bytes()?)
     }
 
+    /// Return the 32-byte chain hash baked into this unsigned transaction.
+    /// @returns {Uint8Array}
+    #[wasm_bindgen(js_name = chainHash)]
+    pub fn chain_hash(&self) -> Vec<u8> {
+        self.inner.chain_hash().to_vec()
+    }
+
     /// Build the bytes a Ledger hardware wallet must sign.
     ///
     /// Returns the 85-byte Solana off-chain preamble (using the chain hash as
@@ -607,9 +989,12 @@ impl WasmUnsignedTransaction {
     /// ```
     #[wasm_bindgen(js_name = toLedgerSignableBytes)]
     pub fn to_ledger_signable_bytes(&self, pub_key: &[u8]) -> WasmResult<Vec<u8>> {
-        let pub_key: [u8; 32] = pub_key
-            .try_into()
-            .map_err(|_| format!("expected 32-byte public key, got {}", pub_key.len()))?;
+        let pub_key: [u8; 32] = pub_key.try_into().map_err(|_| {
+            WasmError::validation(format!(
+                "expected 32-byte public key, got {}",
+                pub_key.len()
+            ))
+        })?;
         Ok(self.inner.to_ledger_signable_bytes(&pub_key)?)
     }
 }
@@ -639,12 +1024,18 @@ impl WasmSolanaLedgerTransaction {
         pub_key: &[u8],
         signature: &[u8],
     ) -> WasmResult<WasmSolanaLedgerTransaction> {
-        let pub_key: [u8; 32] = pub_key
-            .try_into()
-            .map_err(|_| format!("expected 32-byte public key, got {}", pub_key.len()))?;
-        let signature: [u8; 64] = signature
-            .try_into()
-            .map_err(|_| format!("expected 64-byte signature, got {}", signature.len()))?;
+        let pub_key: [u8; 32] = pub_key.try_into().map_err(|_| {
+            WasmError::validation(format!(
+                "expected 32-byte public key, got {}",
+                pub_key.len()
+            ))
+        })?;
+        let signature: [u8; 64] = signature.try_into().map_err(|_| {
+            WasmError::validation(format!(
+                "expected 64-byte signature, got {}",
+                signature.len()
+            ))
+        })?;
         Ok(WasmSolanaLedgerTransaction {
             inner: RustSolanaLedgerTransaction::from_parts(unsigned_tx.inner, pub_key, signature)?,
         })
@@ -691,12 +1082,18 @@ impl WasmSolanaOffchainTransaction {
         signature: &[u8],
         pub_key: &[u8],
     ) -> WasmResult<WasmSolanaOffchainTransaction> {
-        let signature: [u8; 64] = signature
-            .try_into()
-            .map_err(|_| format!("expected 64-byte signature, got {}", signature.len()))?;
-        let pub_key: [u8; 32] = pub_key
-            .try_into()
-            .map_err(|_| format!("expected 32-byte public key, got {}", pub_key.len()))?;
+        let signature: [u8; 64] = signature.try_into().map_err(|_| {
+            WasmError::validation(format!(
+                "expected 64-byte signature, got {}",
+                signature.len()
+            ))
+        })?;
+        let pub_key: [u8; 32] = pub_key.try_into().map_err(|_| {
+            WasmError::validation(format!(
+                "expected 32-byte public key, got {}",
+                pub_key.len()
+            ))
+        })?;
         Ok(WasmSolanaOffchainTransaction {
             inner: RustSolanaOffchainTransaction::from_parts(
                 unsigned_tx.inner,
@@ -725,11 +1122,13 @@ impl WasmSolanaOffchainTransaction {
 ///
 /// Passed directly to `Client.submitTransaction` or serialised to base64 via
 /// `toBase64()` for WebSocket submission.
+#[cfg(feature = "full")]
 #[wasm_bindgen(js_name = SignedTransaction)]
 pub struct WasmTransaction {
     pub(crate) inner: RustSignedTransaction,
 }
 
+#[cfg(feature = "full")]
 #[wasm_bindgen(js_class = SignedTransaction)]
 impl WasmTransaction {
     /// Assemble a signed transaction from an unsigned transaction, a 64-byte
@@ -742,12 +1141,18 @@ impl WasmTransaction {
         signature: &[u8],
         pub_key: &[u8],
     ) -> WasmResult<WasmTransaction> {
-        let signature: [u8; 64] = signature
-            .try_into()
-            .map_err(|_| format!("expected 64-byte signature, got {}", signature.len()))?;
-        let pub_key: [u8; 32] = pub_key
-            .try_into()
-            .map_err(|_| format!("expected 32-byte public key, got {}", pub_key.len()))?;
+        let signature: [u8; 64] = signature.try_into().map_err(|_| {
+            WasmError::validation(format!(
+                "expected 64-byte signature, got {}",
+                signature.len()
+            ))
+        })?;
+        let pub_key: [u8; 32] = pub_key.try_into().map_err(|_| {
+            WasmError::validation(format!(
+                "expected 32-byte public key, got {}",
+                pub_key.len()
+            ))
+        })?;
         Ok(WasmTransaction {
             inner: RustTransaction::from_parts(unsigned_tx.inner, signature, pub_key),
         })
@@ -806,12 +1211,13 @@ impl WasmTransactionEntry {
 /// - `signer` - Keypair to sign the transaction (not required for `buildUnsigned`)
 #[wasm_bindgen(js_name = TransactionBuilder)]
 pub struct WasmTransactionBuilder {
-    call: Option<WasmRuntimeCall>,
+    call: Option<RuntimeCall>,
     max_fee: Option<u64>,
     priority_fee_bips: Option<u64>,
     gas_limit: Option<[u64; 2]>,
     uniqueness: Option<UniquenessData>,
     address_override: Option<Address>,
+    #[cfg(feature = "full")]
     signer: Option<WasmKeypair>,
 }
 
@@ -824,6 +1230,7 @@ impl WasmTransactionBuilder {
             gas_limit: None,
             uniqueness: None,
             address_override: None,
+            #[cfg(feature = "full")]
             signer: None,
         }
     }
@@ -837,19 +1244,16 @@ impl WasmTransactionBuilder {
     /// `RuntimeCall.fromJson(json)`.
     /// @param {RuntimeCall} call - The runtime call (exchange action) to send.
     /// @returns {TransactionBuilder}
+    #[cfg(feature = "full")]
     pub fn call(mut self, call: WasmRuntimeCall) -> WasmTransactionBuilder {
-        self.call = Some(call);
+        self.call = Some(call.inner);
         self
     }
 
     /// Set the action from a typed call message.
-    ///
-    /// @deprecated Use `.call(RuntimeCall.exchange(msg))` instead. Kept as a
-    /// convenience for the typed factories; equivalent to wrapping `msg` as an
-    /// exchange `RuntimeCall`.
     #[wasm_bindgen(js_name = callMessage)]
     pub fn call_message(mut self, msg: WasmCallMessage) -> WasmTransactionBuilder {
-        self.call = Some(WasmRuntimeCall { inner: msg.inner });
+        self.call = Some(msg.inner);
         self
     }
 
@@ -929,14 +1333,54 @@ impl WasmTransactionBuilder {
     /// ```
     #[wasm_bindgen(js_name = addressOverride)]
     pub fn address_override(mut self, address: &str) -> WasmResult<WasmTransactionBuilder> {
-        self.address_override = Some(parse_addr(address)?);
+        self.address_override = Some(parse_addr(address).map_err(WasmError::validation)?);
         Ok(self)
     }
 
     /// Set the keypair used to sign this transaction.
+    #[cfg(feature = "full")]
     pub fn signer(mut self, keypair: WasmKeypair) -> WasmTransactionBuilder {
         self.signer = Some(keypair);
         self
+    }
+
+    /// Build the unsigned transaction without signing using an offline `TxContext`.
+    /// @param {TxContext} ctx - Schema-validated transaction context.
+    /// @returns {UnsignedTransaction}
+    #[cfg(not(feature = "full"))]
+    #[wasm_bindgen(js_name = buildUnsigned)]
+    pub fn build_unsigned(self, ctx: &WasmTxContext) -> WasmResult<WasmUnsignedTransaction> {
+        self.build_unsigned_with_context(ctx)
+    }
+
+    /// Build the unsigned transaction without signing using an offline `TxContext`.
+    /// @param {TxContext} ctx - Schema-validated transaction context.
+    /// @returns {UnsignedTransaction}
+    #[wasm_bindgen(js_name = buildUnsignedWithContext)]
+    pub fn build_unsigned_with_context(
+        self,
+        ctx: &WasmTxContext,
+    ) -> WasmResult<WasmUnsignedTransaction> {
+        let call = self.call.ok_or("call is required (set via .call(...))")?;
+        let max_fee = self
+            .max_fee
+            .map(|f| f as u128)
+            .unwrap_or_else(|| ctx.inner.max_fee().0);
+        let priority_fee_bips = self
+            .priority_fee_bips
+            .unwrap_or_else(|| ctx.inner.max_priority_fee_bips().0);
+        let gas_limit = self.gas_limit.map(Gas).or_else(|| ctx.inner.gas_limit());
+
+        let unsigned = UnsignedTransaction::from_runtime_call_with_context(
+            call,
+            max_fee,
+            priority_fee_bips,
+            gas_limit,
+            self.uniqueness,
+            self.address_override,
+            &ctx.inner,
+        )?;
+        Ok(WasmUnsignedTransaction { inner: unsigned })
     }
 
     /// Build the unsigned transaction without signing.
@@ -953,6 +1397,7 @@ impl WasmTransactionBuilder {
     /// const signature = myExternalSigner(signable);
     /// const signed = SignedTransaction.fromParts(unsigned, signature, pubKey);
     /// ```
+    #[cfg(feature = "full")]
     #[wasm_bindgen(js_name = buildUnsigned)]
     pub fn build_unsigned(self, client: &WasmTradingApi) -> WasmResult<WasmUnsignedTransaction> {
         let call = self.call.ok_or("call is required (set via .call(...))")?;
@@ -967,7 +1412,7 @@ impl WasmTransactionBuilder {
         let gas_limit = self.gas_limit.map(Gas).or_else(|| client.inner.gas_limit());
 
         let unsigned = UnsignedTransaction::from_runtime_call(
-            call.inner,
+            call,
             max_fee,
             priority_fee_bips,
             gas_limit,
@@ -980,6 +1425,7 @@ impl WasmTransactionBuilder {
     }
 
     /// Build the signed transaction without sending it.
+    #[cfg(feature = "full")]
     pub fn build(self, client: &WasmTradingApi) -> WasmResult<WasmTransaction> {
         let call = self.call.ok_or("call is required (set via .call(...))")?;
 
@@ -988,7 +1434,7 @@ impl WasmTransactionBuilder {
         let signer_ref = self.signer.as_ref().map(|s| &s.inner);
 
         let signed = RustTransaction::from_runtime_call(
-            call.inner,
+            call,
             max_fee,
             self.priority_fee_bips,
             gas_limit,
@@ -1004,6 +1450,7 @@ impl WasmTransactionBuilder {
     /// Sign and submit the transaction to the network.
     /// @param {Client} client - The trading API client.
     /// @returns {Promise<SubmitTxResponse>}
+    #[cfg(feature = "full")]
     pub async fn send(
         self,
         client: &WasmTradingApi,
@@ -1019,6 +1466,7 @@ impl Default for WasmTransactionBuilder {
     }
 }
 
+#[cfg(feature = "full")]
 #[wasm_bindgen(js_class = Client)]
 impl WasmTradingApi {
     /// Send a signed transaction to the network via REST.
@@ -1072,8 +1520,11 @@ impl WasmTradingApi {
     ///
     /// @example
     /// ```js
-    /// const order = new NewOrderArgs('50000.0', '0.1', Side.Bid, OrderType.Limit, false);
-    /// const resp = await client.sendCallMessage(User.placeOrders(0, [order], false));
+    /// const resp = await client.sendCallMessage(User.placeOrders({
+    ///   marketId: 0,
+    ///   orders: [{ price: '50000.0', size: '0.1', side: 'Bid', orderType: 'Limit', reduceOnly: false }],
+    ///   replace: false,
+    /// }));
     /// ```
     #[wasm_bindgen(js_name = sendCallMessage)]
     pub async fn send_call_message(

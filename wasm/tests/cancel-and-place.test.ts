@@ -6,7 +6,7 @@ describe("cancelAndPlaceOrders argument validation", () => {
   test("is exported and rejects places that are not NewOrderArgs", async () => {
     const client = await connectForUserActions(["CancelAndPlaceOrders"]);
     expect(typeof client.cancelAndPlaceOrders).toBe("function");
-    await expect(client.cancelAndPlaceOrders(0, "[]", [{ price: "1" }])).rejects.toThrow();
+    await expect(client.cancelAndPlaceOrders(0, "[]", [{ price: "1" } as never])).rejects.toThrow();
   });
 
   test("rejects malformed cancels JSON", async () => {

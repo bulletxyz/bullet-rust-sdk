@@ -20,15 +20,26 @@ pub fn map_vec(
         Link::ByIndex(inner_idx) => {
             map_vec_by_index(context_name, *inner_idx, types, wrapper_indices)
         }
-        Link::Immediate(SchemaPrimitive::ByteArray { .. }) => json_fallback(),
+        Link::Immediate(SchemaPrimitive::ByteArray { .. }) => ParamMapping::json_fallback(),
         Link::Immediate(prim) => {
             let inner = primitives::map_immediate(prim);
-            ParamMapping {
-                param_type: format!("Vec<{}>", inner.param_type),
-                conversion: "{v}".into(),
-                jsdoc_type: None,
-                is_optional: false,
-            }
+            let conversion = if inner.conversion == "{v}" {
+                "{v}".into()
+            } else {
+                let inner_expr = inner.conversion.replace("{v}", "v");
+                if let Some(expr_no_q) = inner_expr.strip_suffix('?') {
+                    format!(
+                        "{{v}}.into_iter().map(|v| {expr_no_q}).collect::<Result<Vec<_>, _>>()?"
+                    )
+                } else {
+                    format!("{{v}}.into_iter().map(|v| {inner_expr}).collect()")
+                }
+            };
+            ParamMapping::simple(
+                format!("Vec<{}>", inner.serde_type),
+                format!("Array<{}>", inner.ts_type),
+                conversion,
+            )
         }
         _ => panic!("Unexpected link in Vec"),
     }
@@ -48,24 +59,27 @@ fn map_vec_by_index(
     match inner_ty {
         Ty::Struct(s) if !s.type_name.starts_with("__SovVirtualWallet_") => {
             if wrapper_indices.contains(&inner_idx) {
-                // JS passes `[new NewOrderArgs(...), ...]`; each element is recovered via
-                // TryFromJsValue.
-                let wrapper_name = format!("Wasm{}", s.type_name);
+                let js_name = format!("Js{}", s.type_name);
+                let vec_type = format!("Vec<{js_name}>");
                 ParamMapping {
-                    param_type: "js_sys::Array".into(),
+                    serde_type: vec_type.clone(),
+                    serde_attrs: Vec::new(),
+                    ts_type: format!("Array<{}>", s.type_name),
                     conversion: format!(
-                        "extract_array::<{wrapper_name}>({{v}})?.into_iter().map(|w| w.inner).collect()"
+                        "{{v}}.into_iter().map({js_name}::into_domain).collect::<Result<Vec<_>, _>>()?"
                     ),
-                    jsdoc_type: Some(format!("Array<{}>", s.type_name)),
                     is_optional: false,
+                    validate_js_type: Some(vec_type),
                 }
             } else {
-                json_fallback()
+                ParamMapping::json_fallback()
             }
         }
         // Vec<(multi-field tuple)> — currently used by admin cancel ops.
-        Ty::Tuple(t) => map_admin_cancel_vec(context_name, t, types).unwrap_or_else(json_fallback),
-        _ => json_fallback(),
+        Ty::Tuple(t) => {
+            map_admin_cancel_vec(context_name, t, types).unwrap_or_else(ParamMapping::json_fallback)
+        }
+        _ => ParamMapping::json_fallback(),
     }
 }
 
@@ -111,17 +125,12 @@ fn map_admin_cancel_vec(
         .join(", ");
 
     let conversion = format!(
-        "{{ let raw: Vec<({raw_types})> = from_json({{v}})?; \
+        "{{ let raw: Vec<({raw_types})> = from_json(&{{v}})?; \
          raw.into_iter().map(|({bindings})| Ok(({conversions})))\
          .collect::<Result<Vec<_>, String>>()? }}"
     );
 
-    Some(ParamMapping {
-        param_type: "&str".into(),
-        conversion,
-        jsdoc_type: None,
-        is_optional: false,
-    })
+    Some(ParamMapping::simple("String", "string", conversion))
 }
 
 fn admin_cancel_id_kind(context_name: &str) -> Option<NewtypeKind> {
@@ -164,15 +173,6 @@ fn admin_cancel_component(kind: NewtypeKind) -> AdminCancelComponent {
     }
 }
 
-fn json_fallback() -> ParamMapping {
-    ParamMapping {
-        param_type: "&str".into(),
-        conversion: "from_json({v})?".into(),
-        jsdoc_type: None,
-        is_optional: false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -197,8 +197,43 @@ mod tests {
 
         let mapping = map_vec("FutureStruct", &Link::ByIndex(0), &types, &HashSet::new());
 
-        assert_eq!(mapping.param_type, "&str");
-        assert_eq!(mapping.conversion, "from_json({v})?");
+        assert_eq!(mapping.serde_type, "String");
+        assert_eq!(mapping.ts_type, "string");
+        assert_eq!(mapping.conversion, "from_json(&{v})?");
+    }
+
+    #[test]
+    fn immediate_u128_and_byte_vec_preserve_js_wrapper_types() {
+        let u128_vec = map_vec(
+            "Test",
+            &Link::Immediate(Primitive::Integer(
+                IntegerType::u128,
+                IntegerDisplay::Decimal,
+            )),
+            &[],
+            &HashSet::new(),
+        );
+        assert_eq!(u128_vec.serde_type, "Vec<JsU128>");
+        assert_eq!(u128_vec.ts_type, "Array<bigint | number | string>");
+        assert_eq!(
+            u128_vec.conversion,
+            "{v}.into_iter().map(|v| v.0).collect()"
+        );
+
+        let byte_vec = map_vec(
+            "Test",
+            &Link::Immediate(Primitive::ByteVec {
+                display: sov_universal_wallet::ty::ByteDisplay::Hex,
+            }),
+            &[],
+            &HashSet::new(),
+        );
+        assert_eq!(byte_vec.serde_type, "Vec<JsBytes>");
+        assert_eq!(byte_vec.ts_type, "Array<Uint8Array>");
+        assert_eq!(
+            byte_vec.conversion,
+            "{v}.into_iter().map(|v| v.0).collect()"
+        );
     }
 
     fn immediate_u64_field() -> UnnamedField<sov_universal_wallet::schema::IndexLinking> {

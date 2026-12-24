@@ -3,6 +3,7 @@ include!(concat!(env!("OUT_DIR"), "/codegen.rs"));
 #[cfg(test)]
 mod tests {
     use super::Client;
+    use crate::auth::RestAuth;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -27,7 +28,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let response = Client::new(&server.uri())
+        let response = Client::new(&server.uri(), RestAuth::default())
             .dispatch_quote(1_399_811_143, GAS_LIMIT, RECIPIENT, RELAYER)
             .await
             .unwrap()

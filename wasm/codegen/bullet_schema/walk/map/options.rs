@@ -1,51 +1,47 @@
-//! Mapping for Option<T>. wasm-bindgen can't take `Option<&str>`, and fallible conversions
-//! need `.map().transpose()`.
+//! Mapping for Option<T>. Prepends `#[serde(default)]` and lifts fallible conversions with
+//! `.map(...).transpose()?`.
 
 use super::ParamMapping;
 
 /// Wrap an inner mapping as Option<T>.
 pub fn map_option(inner: ParamMapping) -> ParamMapping {
-    let param_type = if inner.param_type == "&str" {
-        "Option<String>".into()
-    } else {
-        format!("Option<{}>", inner.param_type)
-    };
+    let serde_type = format!("Option<{}>", inner.serde_type);
+    let mut serde_attrs = Vec::with_capacity(inner.serde_attrs.len().saturating_add(1));
+    serde_attrs.push("#[serde(default)]".into());
+    serde_attrs.extend(inner.serde_attrs.iter().cloned());
 
     let conversion = build_option_conversion(&inner);
-    let jsdoc_type = inner.jsdoc_type;
 
     ParamMapping {
-        param_type,
+        serde_type,
+        serde_attrs,
+        ts_type: inner.ts_type,
         conversion,
-        jsdoc_type,
         is_optional: true,
+        validate_js_type: inner.validate_js_type,
     }
 }
 
 fn build_option_conversion(inner: &ParamMapping) -> String {
-    if inner.param_type == "&str" {
-        build_str_option_conversion(inner)
-    } else if inner.conversion.ends_with(".inner") {
-        "{v}.map(|w| w.inner)".into()
-    } else if inner.conversion == "{v}" {
-        "{v}".into()
-    } else if inner.param_type == "js_sys::Array" {
-        // Inner conversion uses `?`, so wrap it in a Result closure.
-        let inner_expr = inner.conversion.replace("{v}", "v");
+    if inner.serde_type == "String" {
+        return build_str_option_conversion(inner);
+    }
+    if inner.conversion == "{v}" {
+        return "{v}".into();
+    }
+
+    let inner_expr = inner.conversion.replace("{v}", "v");
+    if inner.conversion.starts_with("{ ") || inner.conversion.matches('?').count() > 1 {
         format!("{{v}}.map(|v| -> Result<_, String> {{ Ok({inner_expr}) }}).transpose()?")
+    } else if let Some(expr_no_q) = inner_expr.strip_suffix('?') {
+        format!("{{v}}.map(|v| {expr_no_q}).transpose()?")
+    } else if let Some(converter) = simple_callable(&inner.conversion) {
+        // e.g. "ClientOrderId({v})" → "{v}.map(ClientOrderId)"
+        // e.g. "UnixTimestampMicros::from_micros({v})" →
+        // "{v}.map(UnixTimestampMicros::from_micros)"
+        format!("{{v}}.map({converter})")
     } else {
-        let inner_expr = inner.conversion.replace("{v}", "v");
-        if inner_expr.contains('?') {
-            let expr_no_q = inner_expr.trim_end_matches('?');
-            format!("{{v}}.map(|v| {expr_no_q}).transpose()?")
-        } else if let Some(converter) = simple_callable(&inner.conversion) {
-            // e.g. "ClientOrderId({v})" → "{v}.map(ClientOrderId)"
-            // e.g. "UnixTimestampMicros::from_micros({v})" →
-            // "{v}.map(UnixTimestampMicros::from_micros)"
-            format!("{{v}}.map({converter})")
-        } else {
-            format!("{{v}}.map(|v| {inner_expr})")
-        }
+        format!("{{v}}.map(|v| {inner_expr})")
     }
 }
 
@@ -70,23 +66,24 @@ fn is_rust_ident(value: &str) -> bool {
 
 fn build_str_option_conversion(inner: &ParamMapping) -> String {
     if inner.conversion == "{v}.into()" {
-        // Option<String> → Option<CustomString>
-        "{v}.as_deref().map(|s| s.into())".into()
-    } else if inner.conversion.contains("parse_") {
-        let fn_name = if inner.conversion.contains("parse_surrogate_dec") {
-            "parse_surrogate_dec"
-        } else if inner.conversion.contains("parse_dec") {
-            "parse_dec"
-        } else {
-            "parse_addr"
-        };
-        format!("{{v}}.as_deref().map({fn_name}).transpose()?")
-    } else if inner.conversion.contains("from_json") {
-        "{{v}}.as_deref().map(from_json).transpose()?".into()
+        "{v}.map(Into::into)".into()
+    } else if inner.conversion == "parse_addr(&{v})?" {
+        "{v}.as_deref().map(parse_addr).transpose()?".into()
+    } else if inner.conversion == "parse_dec(&{v})?" {
+        "{v}.as_deref().map(parse_dec).transpose()?".into()
+    } else if inner.conversion == "parse_surrogate_dec(&{v})?" {
+        "{v}.as_deref().map(parse_surrogate_dec).transpose()?".into()
+    } else if inner.conversion == "parse_token_id(&{v})?" {
+        "{v}.as_deref().map(parse_token_id).transpose()?".into()
+    } else if inner.conversion == "from_json(&{v})?" {
+        "{v}.as_deref().map(from_json).transpose()?".into()
     } else {
         let inner_expr = inner.conversion.replace("{v}", "s");
-        if inner_expr.contains('?') {
-            let expr_no_q = inner_expr.trim_end_matches('?');
+        if inner.conversion.starts_with("{ ") || inner.conversion.matches('?').count() > 1 {
+            format!(
+                "{{v}}.as_deref().map(|s| -> Result<_, String> {{ Ok({inner_expr}) }}).transpose()?"
+            )
+        } else if let Some(expr_no_q) = inner_expr.strip_suffix('?') {
             format!("{{v}}.as_deref().map(|s| {expr_no_q}).transpose()?")
         } else {
             format!("{{v}}.as_deref().map(|s| {inner_expr})")
@@ -100,16 +97,29 @@ mod tests {
 
     #[test]
     fn option_mapping_uses_associated_function_without_redundant_closure() {
-        let mapping = map_option(ParamMapping {
-            param_type: "i64".into(),
-            conversion: "UnixTimestampMicros::from_micros({v})".into(),
-            jsdoc_type: None,
-            is_optional: false,
-        });
+        let mapping = map_option(ParamMapping::simple(
+            "i64",
+            "bigint | number",
+            "UnixTimestampMicros::from_micros({v})",
+        ));
 
+        assert_eq!(mapping.serde_type, "Option<i64>");
+        assert_eq!(mapping.serde_attrs, vec!["#[serde(default)]"]);
+        assert_eq!(mapping.ts_type, "bigint | number");
+        assert!(mapping.is_optional);
         assert_eq!(
             mapping.conversion,
             "{v}.map(UnixTimestampMicros::from_micros)"
         );
+    }
+
+    #[test]
+    fn option_mapping_preserves_js_wrapper_conversion() {
+        let mapping = map_option(ParamMapping::simple("JsBytes", "Uint8Array", "{v}.0"));
+
+        assert_eq!(mapping.serde_type, "Option<JsBytes>");
+        assert_eq!(mapping.serde_attrs, vec!["#[serde(default)]"]);
+        assert_eq!(mapping.ts_type, "Uint8Array");
+        assert_eq!(mapping.conversion, "{v}.map(|v| v.0)");
     }
 }

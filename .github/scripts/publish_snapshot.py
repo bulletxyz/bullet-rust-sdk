@@ -30,10 +30,12 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 BOT_LOGIN = "bullet-release[bot]"
 PACKAGES = {
     "interface": "bullet-exchange-interface",
+    "ws-interface": "bullet-ws-interface",
     "sdk": "bullet-rust-sdk",
 }
 REPOSITORIES = {
     "interface": "bulletxyz/bullet-exchange-interface",
+    "ws-interface": "bulletxyz/bullet-ws-interface",
     "sdk": "bulletxyz/bullet-rust-sdk",
 }
 NPM_PACKAGE = "@bulletxyz/sdk-wasm"
@@ -159,17 +161,24 @@ def validate_trigger(args: argparse.Namespace) -> None:
         raise PublishError("Snapshot Octopus source trailer is not a full SHA.")
     interface_version = trailers.get("Interface-Version", "")
     interface_commit = trailers.get("Interface-Commit", "")
+    ws_interface_version = trailers.get("Ws-Interface-Version", "")
+    ws_interface_commit = trailers.get("Ws-Interface-Commit", "")
     if args.kind == "sdk" and STABLE_SEMVER_RE.fullmatch(interface_version) is None:
         raise PublishError("SDK snapshot has no exact interface version trailer.")
     if args.kind == "sdk" and SHA_RE.fullmatch(interface_commit) is None:
         raise PublishError("SDK snapshot has no exact interface commit trailer.")
-    if args.kind == "interface" and interface_version:
+    if args.kind == "sdk" and STABLE_SEMVER_RE.fullmatch(ws_interface_version) is None:
+        raise PublishError("SDK snapshot has no exact ws-interface version trailer.")
+    if args.kind == "sdk" and SHA_RE.fullmatch(ws_interface_commit) is None:
+        raise PublishError("SDK snapshot has no exact ws-interface commit trailer.")
+    if args.kind in {"interface", "ws-interface"} and (
+        interface_version
+        or interface_commit
+        or ws_interface_version
+        or ws_interface_commit
+    ):
         raise PublishError(
             "Interface snapshot unexpectedly declares an interface dependency."
-        )
-    if args.kind == "interface" and interface_commit:
-        raise PublishError(
-            "Interface snapshot unexpectedly declares an interface commit."
         )
     if event_name == "workflow_dispatch" and version != args.version_input:
         raise PublishError("Recovery version differs from the snapshot trailer.")
@@ -179,6 +188,8 @@ def validate_trigger(args: argparse.Namespace) -> None:
         version=version,
         interface_version=interface_version,
         interface_commit=interface_commit,
+        ws_interface_version=ws_interface_version,
+        ws_interface_commit=ws_interface_commit,
     )
 
 

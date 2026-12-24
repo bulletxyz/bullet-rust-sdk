@@ -1,7 +1,29 @@
 use serde_json::Value;
 
+use crate::SDKResult;
+#[cfg(feature = "client")]
 use crate::generated::types::SubmitTxResponse;
 
+/// Extract the Hyperlane message id (`0x`-prefixed bytes32 hex) from a JSON array of submit events.
+///
+/// Accepts each event's `value` as either a JSON object or a JSON-encoded object string.
+pub fn extract_message_id_from_events_json(events_json: &str) -> SDKResult<Option<String>> {
+    let events: Vec<Value> = serde_json::from_str(events_json)?;
+    Ok(events.iter().find_map(|event| {
+        let raw_value = event.get("value")?;
+        match raw_value {
+            Value::Object(map) => find_message_id_in_map(map, MessageIdSearchContext::default()),
+            Value::String(text) => {
+                let parsed: Value = serde_json::from_str(text).ok()?;
+                let map = parsed.as_object()?;
+                find_message_id_in_map(map, MessageIdSearchContext::default())
+            }
+            _ => None,
+        }
+    }))
+}
+
+#[cfg(feature = "client")]
 impl SubmitTxResponse {
     /// Return the Hyperlane message id emitted by a bridge withdrawal, when the
     /// trading API includes it in the transaction events.
@@ -121,7 +143,7 @@ fn normalize_key(key: &str) -> String {
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "client"))]
 mod tests {
     use serde_json::json;
 

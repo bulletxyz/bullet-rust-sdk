@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "./ts",
+    "rootDirs": ["./ts", "./pkg"],
+    "outDir": "./pkg",
+    "types": ["node"]
+  },
+  "include": [
+    "ts/bullet-sdk-error.ts",
+    "ts/init.ts",
+    "ts/index.ts",
+    "ts/node.ts"
+  ]
+}

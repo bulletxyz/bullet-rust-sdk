@@ -9,6 +9,8 @@ use bon::{Builder, bon};
 use futures::StreamExt;
 use futures::{FutureExt, SinkExt, select};
 use futures_timer::Delay;
+#[cfg(not(target_arch = "wasm32"))]
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 #[cfg(target_arch = "wasm32")]
 use reqwest_websocket::Upgrade;
 use tracing::{debug, warn};
@@ -24,7 +26,7 @@ use super::topics::Topic;
 use crate::CloseCode;
 use crate::errors::WSErrors;
 use crate::types::{ClientMessage, OrderParams, RequestId};
-use crate::{Client, SDKResult};
+use crate::{Client, SDKResult, SignedTransaction, Transaction};
 
 const DEFAULT_CONNECTION_TIMEOUT_SECS: u64 = 10;
 
@@ -57,11 +59,19 @@ impl WebsocketHandle {
         ws_client: &reqwest::Client,
         ws_url: &str,
         config: &WebsocketConfig,
+        auth_header: Option<&str>,
     ) -> SDKResult<Self, WSErrors> {
-        let socket = Self::open(ws_client, ws_url, config).await?;
-        let mut handle = Self { socket };
-        handle.wait_for_connected(config.connection_timeout).await?;
-        Ok(handle)
+        let timeout = connection_delay(config.connection_timeout);
+        let handshake = async {
+            let socket = Self::open(ws_client, ws_url, config, auth_header).await?;
+            let mut handle = Self { socket };
+            handle.wait_for_connected().await?;
+            Ok(handle)
+        };
+        select! {
+            result = handshake.fuse() => result,
+            _ = timeout.fuse() => Err(WSErrors::WsConnectionTimeout),
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -69,6 +79,7 @@ impl WebsocketHandle {
         ws_client: &reqwest::Client,
         ws_url: &str,
         config: &WebsocketConfig,
+        auth_header: Option<&str>,
     ) -> SDKResult<Socket, WSErrors> {
         let url = Url::parse(ws_url).map_err(|e| WSErrors::WsConnectionError(e.to_string()))?;
         let mut options = Options::default()
@@ -79,7 +90,24 @@ impl WebsocketHandle {
                 .with_low_latency_compression()
                 .with_compression_threshold(COMPRESSION_THRESHOLD);
         }
-        WebSocket::reqwest(url, ws_client.clone(), options)
+        // `yawc::WebSocket::reqwest` accepts no per-call headers, so carry `Authorization` on a
+        // handshake-scoped HTTP/1.1 client (matching `Client`'s `ws_client` settings).
+        let client = match auth_header {
+            Some(value) => {
+                let mut headers = HeaderMap::new();
+                let header_value = HeaderValue::from_str(value)
+                    .map_err(|e| WSErrors::WsConnectionError(e.to_string()))?;
+                headers.insert(AUTHORIZATION, header_value);
+                reqwest::Client::builder()
+                    .http1_only()
+                    .connect_timeout(Duration::from_secs(DEFAULT_CONNECTION_TIMEOUT_SECS))
+                    .default_headers(headers)
+                    .build()
+                    .map_err(|e| WSErrors::WsConnectionError(e.to_string()))?
+            }
+            None => ws_client.clone(),
+        };
+        WebSocket::reqwest(url, client, options)
             .await
             .map_err(ws_error)
     }
@@ -89,7 +117,9 @@ impl WebsocketHandle {
         ws_client: &reqwest::Client,
         ws_url: &str,
         _config: &WebsocketConfig,
+        _auth_header: Option<&str>,
     ) -> SDKResult<Socket, WSErrors> {
+        // Browser WebSockets cannot send custom upgrade headers.
         let response = ws_client.clone().get(ws_url).upgrade().send().await?;
         Ok(response.into_websocket().await?)
     }
@@ -155,7 +185,7 @@ fn close_error(frame: &Frame) -> WSErrors {
 }
 
 fn parse_server_message(data: &[u8]) -> ServerMessage {
-    serde_json::from_slice(data).unwrap_or_else(|e| {
+    ServerMessage::from_json_bytes(data).unwrap_or_else(|e| {
         warn!(?e, "Failed to parse ServerMessage, returning Unknown");
         ServerMessage::Unknown(e.to_string(), String::from_utf8_lossy(data).into_owned())
     })
@@ -173,36 +203,38 @@ impl Client {
         config: Option<WebsocketConfig>,
     ) -> SDKResult<WebsocketHandle, WSErrors> {
         let config = config.unwrap_or_default();
-        WebsocketHandle::connect(&self.ws_client, self.ws_url(), &config).await
+        let auth_header = self.auth_header();
+        WebsocketHandle::connect(
+            &self.ws_client,
+            self.ws_url(),
+            &config,
+            auth_header.as_deref(),
+        )
+        .await
     }
 }
 
-impl WebsocketHandle {
-    async fn wait_for_connected(&mut self, timeout: Duration) -> SDKResult<(), WSErrors> {
-        // Note: web_time::Duration is std::time::Duration on native, but different on WASM.
-        // The try_into() is needed for WASM compatibility.
-        #[allow(clippy::useless_conversion)]
-        let timeout = Delay::new(timeout.try_into().unwrap_or(std::time::Duration::from_secs(
-            DEFAULT_CONNECTION_TIMEOUT_SECS,
-        )));
+fn connection_delay(timeout: Duration) -> Delay {
+    // Note: web_time::Duration is std::time::Duration on native, but different on WASM.
+    // The try_into() is needed for WASM compatibility.
+    #[allow(clippy::useless_conversion)]
+    Delay::new(timeout.try_into().unwrap_or(std::time::Duration::from_secs(
+        DEFAULT_CONNECTION_TIMEOUT_SECS,
+    )))
+}
 
+impl WebsocketHandle {
+    async fn wait_for_connected(&mut self) -> SDKResult<(), WSErrors> {
         debug!("Waiting for connected message from websocket.");
 
-        select! {
-            result = self.recv().fuse() => {
-                match result? {
-                    ServerMessage::Tagged(TaggedMessage::Status(status))
-                        if status.status == "connected" =>
-                    {
-                        debug!("Successfully got connected message, continuing");
-                        Ok(())
-                    }
-                    other => Err(WSErrors::WsHandshakeFailed(format!("{other:?}"))),
-                }
+        match self.recv().await? {
+            ServerMessage::Tagged(TaggedMessage::Status(status))
+                if status.status == "connected" =>
+            {
+                debug!("Successfully got connected message, continuing");
+                Ok(())
             }
-            _ = timeout.fuse() => {
-                Err(WSErrors::WsConnectionTimeout)
-            }
+            other => Err(WSErrors::WsHandshakeFailed(format!("{other:?}"))),
         }
     }
 
@@ -291,7 +323,34 @@ impl WebsocketHandle {
         self.send(ClientMessage::ListSubscriptions { id }).await
     }
 
+    /// Submit a base64-encoded signed transaction over WebSocket; `id` correlates the response.
+    pub async fn submit(
+        &mut self,
+        tx: impl Into<String>,
+        id: Option<RequestId>,
+    ) -> SDKResult<(), WSErrors> {
+        self.send(ClientMessage::Submit {
+            id,
+            params: OrderParams { tx: tx.into() },
+        })
+        .await
+    }
+
+    /// Submit a signed transaction over WebSocket, base64-encoding for [`Self::submit`].
+    pub async fn submit_tx(
+        &mut self,
+        signed: &SignedTransaction,
+        id: Option<RequestId>,
+    ) -> SDKResult<(), WSErrors> {
+        let base64 =
+            Transaction::to_base64(signed).map_err(|e| WSErrors::WsError(e.to_string()))?;
+        self.submit(base64, id).await
+    }
+
     /// Place orders with a base64-encoded signed transaction; `id` correlates the response.
+    ///
+    /// Legacy wrapper around `ORDER.PLACE`; prefer [`Self::submit`] or [`Self::submit_tx`].
+    #[allow(deprecated)]
     pub async fn order_place(
         &mut self,
         tx: impl Into<String>,
@@ -305,6 +364,9 @@ impl WebsocketHandle {
     }
 
     /// Cancel orders with a base64-encoded signed transaction; `id` correlates the response.
+    ///
+    /// Legacy wrapper around `ORDER.CANCEL`; prefer [`Self::submit`] or [`Self::submit_tx`].
+    #[allow(deprecated)]
     pub async fn order_cancel(
         &mut self,
         tx: impl Into<String>,
@@ -318,6 +380,9 @@ impl WebsocketHandle {
     }
 
     /// Amend orders with a base64-encoded signed transaction; `id` correlates the response.
+    ///
+    /// Legacy wrapper around `ORDER.AMEND`; prefer [`Self::submit`] or [`Self::submit_tx`].
+    #[allow(deprecated)]
     pub async fn order_amend(
         &mut self,
         tx: impl Into<String>,
@@ -331,6 +396,9 @@ impl WebsocketHandle {
     }
 
     /// Cancel all orders with a base64-encoded signed transaction; `id` correlates the response.
+    ///
+    /// Legacy wrapper around `ORDER.CANCEL_ALL`; prefer [`Self::submit`] or [`Self::submit_tx`].
+    #[allow(deprecated)]
     pub async fn order_cancel_all(
         &mut self,
         tx: impl Into<String>,
@@ -346,44 +414,44 @@ impl WebsocketHandle {
     /// Place orders, encoding the signed transaction for [`Self::order_place`].
     pub async fn place_order(
         &mut self,
-        signed: &crate::SignedTransaction,
+        signed: &SignedTransaction,
         id: Option<RequestId>,
     ) -> SDKResult<(), WSErrors> {
         let base64 =
-            crate::Transaction::to_base64(signed).map_err(|e| WSErrors::WsError(e.to_string()))?;
+            Transaction::to_base64(signed).map_err(|e| WSErrors::WsError(e.to_string()))?;
         self.order_place(base64, id).await
     }
 
     /// Cancel orders, encoding the signed transaction for [`Self::order_cancel`].
     pub async fn cancel_order(
         &mut self,
-        signed: &crate::SignedTransaction,
+        signed: &SignedTransaction,
         id: Option<RequestId>,
     ) -> SDKResult<(), WSErrors> {
         let base64 =
-            crate::Transaction::to_base64(signed).map_err(|e| WSErrors::WsError(e.to_string()))?;
+            Transaction::to_base64(signed).map_err(|e| WSErrors::WsError(e.to_string()))?;
         self.order_cancel(base64, id).await
     }
 
     /// Amend orders, encoding the signed transaction for [`Self::order_amend`].
     pub async fn amend_order(
         &mut self,
-        signed: &crate::SignedTransaction,
+        signed: &SignedTransaction,
         id: Option<RequestId>,
     ) -> SDKResult<(), WSErrors> {
         let base64 =
-            crate::Transaction::to_base64(signed).map_err(|e| WSErrors::WsError(e.to_string()))?;
+            Transaction::to_base64(signed).map_err(|e| WSErrors::WsError(e.to_string()))?;
         self.order_amend(base64, id).await
     }
 
     /// Cancel all orders, encoding the signed transaction for [`Self::order_cancel_all`].
     pub async fn cancel_all_orders(
         &mut self,
-        signed: &crate::SignedTransaction,
+        signed: &SignedTransaction,
         id: Option<RequestId>,
     ) -> SDKResult<(), WSErrors> {
         let base64 =
-            crate::Transaction::to_base64(signed).map_err(|e| WSErrors::WsError(e.to_string()))?;
+            Transaction::to_base64(signed).map_err(|e| WSErrors::WsError(e.to_string()))?;
         self.order_cancel_all(base64, id).await
     }
 }
@@ -394,28 +462,32 @@ mod tests {
 
     use axum::Router;
     use axum::http::HeaderMap;
-    use axum::http::header::SEC_WEBSOCKET_EXTENSIONS;
+    use axum::http::header::{AUTHORIZATION, SEC_WEBSOCKET_EXTENSIONS};
     use axum::response::IntoResponse;
     use axum::routing::get;
+    use bullet_exchange_interface::transaction::{
+        Amount, PriorityFeeBips, RuntimeCall, TxDetails, UniquenessData, Version0,
+    };
     use futures::StreamExt;
     use futures::channel::mpsc;
+    use serde_json::Value;
     use tokio::net::TcpListener;
     use tokio::time::timeout;
     use yawc::IncomingUpgrade;
     use yawc::close::CloseCode as YawcCloseCode;
 
     use super::*;
-    use crate::SDKError;
+    use crate::{CallMessage, SDKError, UserAction};
 
     /// Sent by the test server once the client answers its ping.
     const PONG_ACK: &str = r#"{"pong":"keepalive"}"#;
 
-    /// The extensions a client offered and the server accepted.
-    type Negotiated = (Option<String>, Option<String>);
+    /// Headers captured during the test server's WebSocket upgrade.
+    type Negotiated = (Option<String>, Option<String>, Option<String>);
 
-    fn extensions(headers: &HeaderMap) -> Option<String> {
+    fn header_str(headers: &HeaderMap, name: axum::http::header::HeaderName) -> Option<String> {
         headers
-            .get(SEC_WEBSOCKET_EXTENSIONS)
+            .get(name)
             .map(|value| value.to_str().unwrap().to_owned())
     }
 
@@ -478,8 +550,12 @@ mod tests {
                     .with_compression_threshold(COMPRESSION_THRESHOLD);
             }
             let (response, upgraded) = ws.upgrade(options).unwrap();
-            tx.unbounded_send((extensions(&headers), extensions(response.headers())))
-                .unwrap();
+            tx.unbounded_send((
+                header_str(&headers, SEC_WEBSOCKET_EXTENSIONS),
+                header_str(response.headers(), SEC_WEBSOCKET_EXTENSIONS),
+                header_str(&headers, AUTHORIZATION),
+            ))
+            .unwrap();
             tokio::spawn(async move {
                 let mut socket = upgraded.await.unwrap();
                 let connected = r#"{"e":"status","E":0,"status":"connected","clientId":"test"}"#;
@@ -513,16 +589,17 @@ mod tests {
             let config = WebsocketConfig::builder()
                 .compression(client_compression)
                 .build();
-            let mut ws = WebsocketHandle::connect(&client, &url, &config)
+            let mut ws = WebsocketHandle::connect(&client, &url, &config, None)
                 .await
                 .unwrap();
 
-            let (offered, accepted) = negotiation.next().await.unwrap();
+            let (offered, accepted, auth) = negotiation.next().await.unwrap();
             let deflate = |header: Option<String>| {
                 header.is_some_and(|value| value.starts_with("permessage-deflate"))
             };
             assert_eq!(deflate(offered), client_compression, "{case:?}");
             assert_eq!(deflate(accepted), negotiated, "{case:?}");
+            assert!(auth.is_none());
 
             // A read alone must answer the server's ping, then: below the compression threshold,
             // above it, exactly at the size cap, and just over it.
@@ -555,6 +632,71 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn sends_authorization_header_on_upgrade() {
+        let client = reqwest::Client::builder().http1_only().build().unwrap();
+        let (url, mut negotiation) = server(false).await;
+        let expected = "Bullet test-token";
+        let _ws =
+            WebsocketHandle::connect(&client, &url, &WebsocketConfig::default(), Some(expected))
+                .await
+                .unwrap();
+
+        let (_, _, auth) = negotiation.next().await.unwrap();
+        assert_eq!(auth.as_deref(), Some(expected));
+    }
+
+    async fn recv_echoed_frame(ws: &mut WebsocketHandle) -> String {
+        loop {
+            match timeout(Duration::from_secs(10), ws.recv()).await.unwrap() {
+                Ok(ServerMessage::Unknown(_, echoed)) if echoed == PONG_ACK => continue,
+                Ok(ServerMessage::Unknown(_, echoed)) => return echoed,
+                other => panic!("expected echoed frame, got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn submit_and_submit_tx_emit_submit_frames() {
+        let client = reqwest::Client::builder().http1_only().build().unwrap();
+        let (url, _negotiation) = server(false).await;
+        let mut ws = WebsocketHandle::connect(&client, &url, &WebsocketConfig::default(), None)
+            .await
+            .unwrap();
+
+        ws.submit("dGVzdA==", Some(RequestId::new(7)))
+            .await
+            .unwrap();
+        let frame: Value = serde_json::from_str(&recv_echoed_frame(&mut ws).await).unwrap();
+        assert_eq!(frame["method"], "SUBMIT");
+        assert_eq!(frame["id"], 7);
+        assert_eq!(frame["params"]["tx"], "dGVzdA==");
+
+        let signed = SignedTransaction::V0(Version0 {
+            signature: [1u8; 64],
+            pub_key: [2u8; 32],
+            runtime_call: RuntimeCall::Exchange(CallMessage::User(UserAction::CancelAllOrders {
+                sub_account_index: None,
+            })),
+            uniqueness: UniquenessData::Nonce(1),
+            details: TxDetails {
+                max_priority_fee_bips: PriorityFeeBips(0),
+                max_fee: Amount(10_000_000),
+                gas_limit: None,
+                chain_hash_fragment: 42,
+            },
+            address_override: None,
+        });
+        let expected_tx = Transaction::to_base64(&signed).unwrap();
+        ws.submit_tx(&signed, Some(RequestId::new(9)))
+            .await
+            .unwrap();
+        let frame: Value = serde_json::from_str(&recv_echoed_frame(&mut ws).await).unwrap();
+        assert_eq!(frame["method"], "SUBMIT");
+        assert_eq!(frame["id"], 9);
+        assert_eq!(frame["params"]["tx"], expected_tx);
     }
 
     /// A subscribe request that serializes to exactly `len` bytes.

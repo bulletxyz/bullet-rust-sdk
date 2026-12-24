@@ -72,4 +72,22 @@ describe('BulletSdkError', () => {
 
     expect(err.errorId).toBeUndefined();
   });
+
+  test('preserves standard Error cause and narrows kind via is()', () => {
+    const rootCause = new TypeError('fetch failed');
+    const err = new BulletSdkError('request failed', {
+      kind: 'api',
+      status: 503,
+      retryable: true,
+      cause: rootCause,
+    });
+
+    expect(err.cause).toBe(rootCause);
+    expect(err.is('api')).toBe(true);
+    expect(err.is('network')).toBe(false);
+    if (err.is('api')) {
+      const status: number | undefined = err.status;
+      expect(status).toBe(503);
+    }
+  });
 });

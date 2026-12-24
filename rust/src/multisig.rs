@@ -151,7 +151,7 @@ impl UnsignedTransaction {
             config.pubkeys(),
             &self.chain_hash,
             message_len,
-        );
+        )?;
         result.extend_from_slice(&json_bytes);
         Ok(result)
     }
@@ -176,7 +176,7 @@ struct SpecCompliantMultisigMessage {
 ///
 /// Every signer must sign the identical bytes from [`signable_bytes`](Self::signable_bytes); don't
 /// rebuild the transaction per signer. Once [`is_complete`](Self::is_complete), submit via
-/// [`Client::send_ledger_multisig_transaction`].
+/// `Client::send_ledger_multisig_transaction`.
 ///
 /// The chain hash is baked in at construction: if it rotates before enough signatures are
 /// collected, submission fails with [`SDKError::TransactionOutdated`] and everyone must re-sign.
@@ -416,7 +416,8 @@ mod tests {
             config.pubkeys(),
             &chain_hash,
             message_length,
-        );
+        )
+        .unwrap();
 
         assert_eq!(preamble.len(), 53 + 3 * 32);
         // signing domain

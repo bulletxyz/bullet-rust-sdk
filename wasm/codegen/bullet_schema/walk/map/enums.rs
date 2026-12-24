@@ -11,35 +11,23 @@ pub fn map_enum(
     enum_indices: &HashSet<usize>,
 ) -> ParamMapping {
     if type_name == "DegenAction" {
-        // DegenAction has a handwritten wrapper; other data-carrying enums use JSON.
+        // DegenAction uses a handwritten discriminated union enum; other data-carrying enums use JSON.
+        ParamMapping::simple("JsDegenAction", "DegenAction", "{v}.into_domain()?")
+    } else if type_name == "BalanceBucket" {
         ParamMapping {
-            param_type: "WasmDegenAction".into(),
-            conversion: "{v}.inner".into(),
-            jsdoc_type: None,
+            serde_type: "JsBalanceBucket".into(),
+            serde_attrs: Vec::new(),
+            ts_type: "BalanceBucket".into(),
+            conversion: "{v}.into_domain()?".into(),
             is_optional: false,
+            validate_js_type: Some("JsBalanceBucket".into()),
         }
     } else if all_unit && enum_indices.contains(&idx) {
-        let wrapper_name = format!("Wasm{type_name}");
-        ParamMapping {
-            param_type: wrapper_name,
-            conversion: "{v}.into_domain()".into(),
-            jsdoc_type: None,
-            is_optional: false,
-        }
+        ParamMapping::simple(format!("Js{type_name}"), type_name, "{v}.into_domain()")
     } else if all_unit {
         // Not expected for reachable types: accept a string like "Bid", quoted for serde.
-        ParamMapping {
-            param_type: "&str".into(),
-            conversion: r#"from_json(&format!("\"{}\"", {v}))?"#.into(),
-            jsdoc_type: None,
-            is_optional: false,
-        }
+        ParamMapping::simple("String", "string", r#"from_json(&format!("\"{}\"", {v}))?"#)
     } else {
-        ParamMapping {
-            param_type: "&str".into(),
-            conversion: "from_json({v})?".into(),
-            jsdoc_type: None,
-            is_optional: false,
-        }
+        ParamMapping::json_fallback()
     }
 }

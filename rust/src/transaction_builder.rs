@@ -2,30 +2,40 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
+#[cfg(feature = "client")]
 use bon::bon;
 use borsh::{BorshDeserialize, BorshSerialize};
 use bullet_exchange_interface::address::Address;
+#[cfg(feature = "client")]
 use bullet_exchange_interface::message::DegenAction;
+#[cfg(feature = "client")]
 use bullet_exchange_interface::schema::Schema;
+#[cfg(feature = "client")]
+use bullet_exchange_interface::transaction::Transaction as SignedTransaction;
 use bullet_exchange_interface::transaction::{
-    Amount, Gas, PriorityFeeBips, RuntimeCall, Transaction as SignedTransaction,
-    TransactionSigningPayload, TxDetails, UniquenessData,
-    UnsignedTransaction as RawUnsignedTransaction, chain_hash_fragment,
+    Amount, Gas, PriorityFeeBips, RuntimeCall, TransactionSigningPayload, TxDetails,
+    UniquenessData, UnsignedTransaction as RawUnsignedTransaction, chain_hash_fragment,
 };
 use serde_json::Value;
 
+#[cfg(feature = "client")]
 use crate::codegen::Error::ErrorResponse;
+#[cfg(feature = "client")]
 use crate::generated::types::{
     ApiErrorResponse, SubmitSolanaOffchainTxRequest, SubmitTxRequest, SubmitTxResponse,
 };
+use crate::tx_context::TxContext;
+#[cfg(feature = "client")]
 use crate::types::{CallMessage, UserAction};
-use crate::{Client, Keypair, SDKError, SDKResult};
+#[cfg(feature = "client")]
+use crate::{Client, Keypair};
+use crate::{SDKError, SDKResult};
 
 const SIGNING_PAYLOAD_VERSION_V0: u8 = 0;
 
 /// An unsigned transaction with the chain hash baked in.
 ///
-/// Created by [`UnsignedTransaction::build`]. Contains everything
+/// Created by `UnsignedTransaction::builder` or `UnsignedTransaction::from_runtime_call_with_context`. Contains everything
 /// needed to produce signable bytes without a client reference.
 #[derive(Debug)]
 pub struct UnsignedTransaction {
@@ -34,7 +44,6 @@ pub struct UnsignedTransaction {
     pub(crate) chain_name: String,
 }
 
-#[bon]
 impl UnsignedTransaction {
     /// Serialize into the bytes that must be signed.
     ///
@@ -45,15 +54,18 @@ impl UnsignedTransaction {
         Ok(self.inner.signing_bytes(&self.chain_hash))
     }
 
+    /// The 32-byte chain hash baked into this unsigned transaction.
+    #[must_use]
+    pub fn chain_hash(&self) -> [u8; 32] {
+        self.chain_hash
+    }
+
     /// Reconstruct an [`UnsignedTransaction`] from the bytes produced by
-    /// [`to_bytes`](UnsignedTransaction::to_bytes).
-    ///
-    /// The embedded chain hash must match `client`'s, rejecting bytes built for another network.
-    /// The payload is read back verbatim, so persisted signable bytes rebuild byte-identically.
-    ///
-    /// Pre-fork bytes (`borsh(unsigned_tx) ++ chain_hash`, no version byte) are rejected with
-    /// [`SDKError::SerializationError`]; rebuild those from their inputs and re-sign.
-    pub fn from_bytes(bytes: &[u8], client: &Client) -> SDKResult<UnsignedTransaction> {
+    /// [`to_bytes`](UnsignedTransaction::to_bytes) using an offline [`TxContext`].
+    pub fn from_bytes_with_context(
+        bytes: &[u8],
+        ctx: &TxContext,
+    ) -> SDKResult<UnsignedTransaction> {
         if bytes.first() != Some(&SIGNING_PAYLOAD_VERSION_V0) {
             return Err(SDKError::SerializationError(format!(
                 "signable bytes must start with signing payload version byte \
@@ -75,7 +87,7 @@ impl UnsignedTransaction {
         };
         let chain_hash = payload.chain_hash;
 
-        if chain_hash != client.chain_hash() {
+        if chain_hash != ctx.chain_hash() {
             return Err(SDKError::InvalidChainHash(
                 "does not match the connected client (built for a different network?)".to_string(),
             ));
@@ -84,7 +96,54 @@ impl UnsignedTransaction {
         Ok(UnsignedTransaction {
             inner: payload.into_unsigned_transaction(),
             chain_hash,
-            chain_name: client.chain_name(),
+            chain_name: ctx.chain_name(),
+        })
+    }
+
+    /// Reconstruct an [`UnsignedTransaction`] from the bytes produced by
+    /// [`to_bytes`](UnsignedTransaction::to_bytes).
+    ///
+    /// The embedded chain hash must match `client`'s, rejecting bytes built for another network.
+    #[cfg(feature = "client")]
+    pub fn from_bytes(bytes: &[u8], client: &Client) -> SDKResult<UnsignedTransaction> {
+        Self::from_bytes_with_context(bytes, client.tx_context())
+    }
+
+    /// Build an unsigned transaction from a whole [`RuntimeCall`] using an offline [`TxContext`].
+    pub fn from_runtime_call_with_context(
+        runtime_call: RuntimeCall,
+        max_fee: u128,
+        priority_fee_bips: u64,
+        gas_limit: Option<Gas>,
+        uniqueness: Option<UniquenessData>,
+        address_override: Option<Address>,
+        ctx: &TxContext,
+    ) -> SDKResult<UnsignedTransaction> {
+        if let RuntimeCall::Exchange(ref call_message) = runtime_call
+            && !TxContext::call_message_was_validated(call_message, ctx.user_actions().as_deref())
+        {
+            return Err(SDKError::UnsupportedCallMessage(call_message.msg_type()));
+        }
+
+        let uniqueness =
+            uniqueness.unwrap_or_else(|| UniquenessData::Window(ctx.next_window_nonce()));
+        let chain_hash = ctx.chain_hash();
+        let details = TxDetails {
+            chain_hash_fragment: chain_hash_fragment(&chain_hash),
+            max_fee: Amount(max_fee),
+            gas_limit,
+            max_priority_fee_bips: PriorityFeeBips(priority_fee_bips),
+        };
+
+        Ok(UnsignedTransaction {
+            inner: RawUnsignedTransaction {
+                runtime_call,
+                uniqueness,
+                details,
+                address_override,
+            },
+            chain_hash,
+            chain_name: ctx.chain_name(),
         })
     }
 
@@ -92,6 +151,7 @@ impl UnsignedTransaction {
     ///
     /// For external wallets that can only display raw message bytes. Display only; sign the bytes
     /// from [`to_bytes`](UnsignedTransaction::to_bytes).
+    #[cfg(feature = "client")]
     pub fn to_display_message(&self) -> SDKResult<String> {
         let schema = Schema::of_single_type::<RawUnsignedTransaction>()
             .map_err(|e| SDKError::SerializationError(e.to_string()))?;
@@ -107,26 +167,17 @@ impl UnsignedTransaction {
     /// Prepends the 85-byte Solana off-chain message preamble (with `chain_hash` as the application
     /// domain) to the JSON message, as Ledger firmware requires. Sign with `wallet.signMessage`,
     /// then assemble with [`SolanaLedgerTransaction::from_parts`] and submit with
-    /// [`Client::send_ledger_transaction`].
+    /// `Client::send_ledger_transaction`.
     pub fn to_ledger_signable_bytes(&self, pubkey: &[u8; 32]) -> SDKResult<Vec<u8>> {
         let json_bytes = self.to_message_bytes()?;
-        let message_len = u16::try_from(json_bytes.len()).map_err(|_| {
-            SDKError::SerializationError(format!(
-                "JSON message too large for Solana preamble: {} bytes (max {})",
-                json_bytes.len(),
-                u16::MAX
-            ))
-        })?;
-        let mut result = make_solana_preamble(&[*pubkey], &self.chain_hash, message_len);
-        result.extend_from_slice(&json_bytes);
-        Ok(result)
+        build_solana_ledger_signable_bytes(&json_bytes, &self.chain_hash, pubkey)
     }
 
     /// Serialize into the human-readable JSON bytes for offchain signing.
     ///
     /// External Solana wallets sign this when the backend uses the `solanaSimple` authenticator.
     /// Wrap the signature with [`SolanaOffchainTransaction::from_parts`] and submit via
-    /// [`Client::send_offchain_transaction`].
+    /// `Client::send_offchain_transaction`.
     pub fn to_message_bytes(&self) -> SDKResult<Vec<u8>> {
         let message = serde_json::to_value(&self.inner)?;
 
@@ -146,7 +197,11 @@ impl UnsignedTransaction {
         message.insert("version".to_string(), Value::from(0u8));
         serde_json::to_vec(&Value::Object(message)).map_err(Into::into)
     }
+}
 
+#[cfg(feature = "client")]
+#[bon]
+impl UnsignedTransaction {
     /// Build an unsigned transaction.
     ///
     /// The result embeds the chain hash, so [`to_bytes()`](UnsignedTransaction::to_bytes) needs no
@@ -210,32 +265,15 @@ impl UnsignedTransaction {
         address_override: Option<Address>,
         client: &Client,
     ) -> SDKResult<UnsignedTransaction> {
-        if let RuntimeCall::Exchange(ref call_message) = runtime_call
-            && !Client::call_message_was_validated(call_message, client.user_actions().as_deref())
-        {
-            return Err(SDKError::UnsupportedCallMessage(call_message.msg_type()));
-        }
-
-        let uniqueness =
-            uniqueness.unwrap_or_else(|| UniquenessData::Window(client.next_window_nonce()));
-        let chain_hash = client.chain_hash();
-        let details = TxDetails {
-            chain_hash_fragment: chain_hash_fragment(&chain_hash),
-            max_fee: Amount(max_fee),
+        Self::from_runtime_call_with_context(
+            runtime_call,
+            max_fee,
+            priority_fee_bips,
             gas_limit,
-            max_priority_fee_bips: PriorityFeeBips(priority_fee_bips),
-        };
-
-        Ok(UnsignedTransaction {
-            inner: RawUnsignedTransaction {
-                runtime_call,
-                uniqueness,
-                details,
-                address_override,
-            },
-            chain_hash,
-            chain_name: client.chain_name(),
-        })
+            uniqueness,
+            address_override,
+            client.tx_context(),
+        )
     }
 }
 
@@ -244,22 +282,47 @@ const SOLANA_SIGNING_DOMAIN: [u8; 16] = *b"\xffsolana offchain";
 
 // Solana offchain preamble layout: domain[16], version[1], chain_hash[32], format[1],
 // signer_count[1], pubkeys[32 * N], message_length[2 LE].
-pub(crate) fn make_solana_preamble(
+pub fn make_solana_preamble(
     pubkeys: &[[u8; 32]],
     chain_hash: &[u8; 32],
     message_length: u16,
-) -> Vec<u8> {
+) -> SDKResult<Vec<u8>> {
+    let signer_count = u8::try_from(pubkeys.len()).map_err(|_| {
+        SDKError::SerializationError(format!(
+            "too many Solana off-chain signers: {} (max {})",
+            pubkeys.len(),
+            u8::MAX
+        ))
+    })?;
     let mut preamble = Vec::with_capacity(pubkeys.len().saturating_mul(32).saturating_add(53));
     preamble.extend_from_slice(&SOLANA_SIGNING_DOMAIN);
     preamble.push(0); // header_version
     preamble.extend_from_slice(chain_hash);
     preamble.push(0); // message_format
-    preamble.push(pubkeys.len() as u8); // signer_count
+    preamble.push(signer_count);
     for pubkey in pubkeys {
         preamble.extend_from_slice(pubkey);
     }
     preamble.extend_from_slice(&message_length.to_le_bytes());
-    preamble
+    Ok(preamble)
+}
+
+/// Prepend the 85-byte Solana off-chain preamble for a single signer to UTF-8 JSON message bytes.
+pub fn build_solana_ledger_signable_bytes(
+    message_bytes: &[u8],
+    chain_hash: &[u8; 32],
+    pubkey: &[u8; 32],
+) -> SDKResult<Vec<u8>> {
+    let message_len = u16::try_from(message_bytes.len()).map_err(|_| {
+        SDKError::SerializationError(format!(
+            "JSON message too large for Solana preamble: {} bytes (max {})",
+            message_bytes.len(),
+            u16::MAX
+        ))
+    })?;
+    let mut result = make_solana_preamble(&[*pubkey], chain_hash, message_len)?;
+    result.extend_from_slice(message_bytes);
+    Ok(result)
 }
 
 /// A Solana offchain transaction ready for sequencer submission.
@@ -267,7 +330,7 @@ pub(crate) fn make_solana_preamble(
 /// For external Solana wallets that display readable JSON instead of Borsh bytes. Sign
 /// [`UnsignedTransaction::to_message_bytes`], assemble with
 /// [`SolanaOffchainTransaction::from_parts`], then submit via
-/// [`Client::send_offchain_transaction`].
+/// `Client::send_offchain_transaction`.
 #[derive(Clone, Debug, Eq, PartialEq, BorshDeserialize, BorshSerialize)]
 pub struct SolanaOffchainTransaction {
     /// JSON message bytes signed by the Solana wallet.
@@ -299,6 +362,22 @@ impl SolanaOffchainTransaction {
         })
     }
 
+    /// Assemble a Solana offchain transaction directly from already-serialized message bytes.
+    #[must_use]
+    pub fn from_message_parts(
+        signed_message: Vec<u8>,
+        chain_hash: [u8; 32],
+        signature: [u8; 64],
+        pubkey: [u8; 32],
+    ) -> Self {
+        Self {
+            signed_message,
+            chain_hash,
+            pubkey,
+            signature,
+        }
+    }
+
     /// Borsh-serialize a Solana offchain transaction to bytes.
     pub fn to_bytes(&self) -> SDKResult<Vec<u8>> {
         borsh::to_vec(self).map_err(|e| SDKError::SerializationError(e.to_string()))
@@ -316,7 +395,7 @@ impl SolanaOffchainTransaction {
 /// Use this for Ledger hardware wallets. Sign the bytes from
 /// [`UnsignedTransaction::to_ledger_signable_bytes`], assemble with
 /// [`SolanaLedgerTransaction::from_parts`], then submit via
-/// [`Client::send_ledger_transaction`].
+/// `Client::send_ledger_transaction`.
 ///
 /// Wire format: `[u32 LE: message_len][preamble + json][64-byte sig]`, base64-
 /// encoded and posted as `{"body":"..."}`.
@@ -344,9 +423,19 @@ impl SolanaLedgerTransaction {
         })
     }
 
+    /// Assemble a Ledger transaction directly from the signable bytes and signature.
+    #[must_use]
+    pub fn from_signable_bytes(signable_bytes: Vec<u8>, signature: [u8; 64]) -> Self {
+        Self {
+            signed_message: signable_bytes,
+            signature,
+        }
+    }
+
     /// Serialize to the raw binary wire format.
     ///
     /// Layout: `[u32 LE: message_len][signed_message][signature]`
+    #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut buf = Vec::with_capacity(self.signed_message.len().saturating_add(68));
         buf.extend_from_slice(&(self.signed_message.len() as u32).to_le_bytes());
@@ -365,8 +454,10 @@ impl SolanaLedgerTransaction {
 ///
 /// Use `Transaction::builder()` for signed transactions, or
 /// `UnsignedTransaction::builder()` for external signing.
+#[cfg(feature = "client")]
 pub struct Transaction;
 
+#[cfg(feature = "client")]
 #[bon]
 impl Transaction {
     /// Build a signed transaction.
@@ -446,14 +537,8 @@ impl Transaction {
         )?;
 
         let data = unsigned.to_bytes()?;
-        let sig_bytes: [u8; 64] = signer
-            .sign(&data)
-            .try_into()
-            .map_err(|v: Vec<u8>| SDKError::InvalidSignatureLength(v.len()))?;
-        let pub_key: [u8; 32] = signer
-            .public_key()
-            .try_into()
-            .map_err(|v: Vec<u8>| SDKError::InvalidPublicKeyLength(v.len()))?;
+        let sig_bytes = signer.sign_bytes(&data);
+        let pub_key = signer.public_key_bytes();
 
         Ok(Self::from_parts(unsigned, sig_bytes, pub_key))
     }
@@ -485,6 +570,7 @@ impl Transaction {
 }
 
 /// Whether the signed call is a Degen open, which has its own trading API route.
+#[cfg(feature = "client")]
 fn is_degen_open(signed: &SignedTransaction) -> bool {
     let SignedTransaction::V0(v0) = signed else {
         return false;
@@ -498,6 +584,7 @@ fn is_degen_open(signed: &SignedTransaction) -> bool {
     )
 }
 
+#[cfg(feature = "client")]
 impl Client {
     /// Send a signed transaction to the network.
     ///
@@ -660,7 +747,7 @@ fn stringify_offchain_max_fee(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "client"))]
 mod tests {
     use std::str::FromStr;
 
@@ -1194,7 +1281,7 @@ mod tests {
         let chain_hash = [2u8; 32];
         let message_length: u16 = 0x1234;
 
-        let preamble = make_solana_preamble(&[pubkey], &chain_hash, message_length);
+        let preamble = make_solana_preamble(&[pubkey], &chain_hash, message_length).unwrap();
 
         assert_eq!(preamble.len(), 85);
         // signing domain: 0xff + "solana offchain"
@@ -1212,6 +1299,13 @@ mod tests {
         assert_eq!(&preamble[51..83], &pubkey);
         // message_length LE
         assert_eq!(&preamble[83..85], &message_length.to_le_bytes());
+    }
+
+    #[test]
+    fn make_solana_preamble_rejects_too_many_signers() {
+        let pubkeys = vec![[1u8; 32]; usize::from(u8::MAX) + 1];
+        let err = make_solana_preamble(&pubkeys, &[2u8; 32], 1).unwrap_err();
+        assert!(matches!(err, SDKError::SerializationError(_)), "{err:?}");
     }
 
     #[test]
@@ -1691,5 +1785,42 @@ mod tests {
 
             assert!(!Transaction::to_base64(&signed).unwrap().is_empty());
         }
+    }
+}
+
+#[cfg(all(test, feature = "schema"))]
+mod schema_tests {
+    use bullet_exchange_interface::message::PublicAction;
+
+    use super::*;
+    use crate::types::CallMessage;
+
+    #[test]
+    fn to_message_bytes_handles_max_fee_above_u64_max() {
+        let large_fee = u128::from(u64::MAX) + 1;
+        let unsigned = UnsignedTransaction {
+            inner: RawUnsignedTransaction {
+                runtime_call: RuntimeCall::Exchange(CallMessage::Public(
+                    PublicAction::ApplyFunding { addresses: vec![] },
+                )),
+                uniqueness: UniquenessData::Window(1),
+                details: TxDetails {
+                    chain_hash_fragment: 1,
+                    max_fee: Amount(large_fee),
+                    gas_limit: None,
+                    max_priority_fee_bips: PriorityFeeBips(0),
+                },
+                address_override: None,
+            },
+            chain_hash: [1u8; 32],
+            chain_name: "TestChain".to_string(),
+        };
+
+        let bytes = unsigned.to_message_bytes().unwrap();
+        let message: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            message["details"]["max_fee"],
+            Value::String(large_fee.to_string())
+        );
     }
 }

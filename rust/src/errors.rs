@@ -4,12 +4,14 @@ use std::string::FromUtf8Error;
 
 use thiserror::Error;
 
+#[cfg(feature = "client")]
 use crate::generated::types::{ApiErrorDetail, ApiErrorResponse};
 
 /// Render each variant for human consumption.
 ///
 /// `JsonValidationErrorDetail` shows `rule` + `message`; free-form `Object` falls back to compact
 /// JSON.
+#[cfg(feature = "client")]
 impl std::fmt::Display for ApiErrorDetail {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -22,6 +24,7 @@ impl std::fmt::Display for ApiErrorDetail {
     }
 }
 
+#[cfg(feature = "client")]
 impl std::fmt::Display for ApiErrorResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "HTTP {}: {}", self.status, self.message)?;
@@ -35,9 +38,11 @@ impl std::fmt::Display for ApiErrorResponse {
     }
 }
 
+#[cfg(feature = "client")]
 impl ApiErrorResponse {
     /// Whether this error is potentially transient and the operation could
     /// be retried with backoff.
+    #[must_use]
     pub fn is_retryable(&self) -> bool {
         self.status == 429 || self.status >= 500
     }
@@ -47,6 +52,7 @@ impl ApiErrorResponse {
     /// Happens when the server returns a non-JSON body (e.g. load-balancer HTML) that progenitor
     /// can't deserialize; the raw body is kept in `message`. Usually a transient proxy error, but a
     /// non-JSON 4xx also yields `status == 0`.
+    #[must_use]
     pub fn is_status_unknown(&self) -> bool {
         self.status == 0
     }
@@ -56,10 +62,6 @@ impl ApiErrorResponse {
 #[non_exhaustive]
 #[derive(Error, Debug)]
 pub enum SDKError {
-    /// Invalid network configuration.
-    #[error("Invalid network connection specified")]
-    InvalidNetwork,
-
     /// Invalid private key format or length.
     #[error("Invalid private key: {0}")]
     InvalidPrivateKey(String),
@@ -69,12 +71,14 @@ pub enum SDKError {
     JsonSerializeError(#[from] serde_json::Error),
 
     /// HTTP client error.
+    #[cfg(feature = "client")]
     #[error("HTTP error: {0}")]
     HttpError(#[from] reqwest::Error),
 
     /// Structured API error from the trading API.
     ///
     /// Boxed to keep `SDKResult<T>` small (clippy::result_large_err).
+    #[cfg(feature = "client")]
     #[error("API error: {0}")]
     ApiError(Box<ApiErrorResponse>),
 
@@ -91,23 +95,17 @@ pub enum SDKError {
     #[error(transparent)]
     StringParseError(#[from] FromUtf8Error),
 
-    #[error("Failed to read chain_id {0}")]
-    ChainIdCastError(std::num::TryFromIntError),
-
     #[error("Provided URL was neither websocket or rest url")]
     InvalidNetworkUrl,
 
-    #[error("Invalid schema response: missing or invalid '{0}' field")]
-    InvalidSchemaResponse(&'static str),
+    #[error("Invalid schema response: {0}")]
+    InvalidSchemaResponse(String),
 
     #[error("Invalid chain hash: {0}")]
     InvalidChainHash(String),
 
     #[error("Transaction serialization failed: {0}")]
     SerializationError(String),
-
-    #[error("System time error: clock is before UNIX epoch")]
-    SystemTimeError,
 
     #[error("Invalid signature length: expected 64 bytes, got {0}")]
     InvalidSignatureLength(usize),
@@ -142,16 +140,20 @@ pub enum SDKError {
     #[error("Sub-account index {0} out of range (0..=31)")]
     InvalidSubAccountIndex(u32),
 
+    #[cfg(feature = "client")]
     #[error(transparent)]
     WebsocketError(#[from] Box<WSErrors>),
 }
 
+#[cfg(feature = "client")]
 impl From<WSErrors> for SDKError {
     fn from(err: WSErrors) -> Self {
         SDKError::WebsocketError(Box::new(err))
     }
 }
 
+#[cfg(feature = "client")]
+#[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum WSErrors {
     // WebSocket errors
@@ -200,21 +202,31 @@ pub enum WSErrors {
 impl SDKError {
     /// Whether this error is potentially transient and the operation could
     /// be retried with backoff.
+    #[must_use]
     pub fn is_retryable(&self) -> bool {
-        match self {
-            SDKError::HttpError(e) => e.is_timeout() || e.is_request(),
-            SDKError::ApiError(resp) => resp.is_retryable(),
-            SDKError::WebsocketError(e) => matches!(
-                e.as_ref(),
-                WSErrors::WsConnectionError(_)
-                    | WSErrors::WsStreamEnded
-                    | WSErrors::WsConnectionTimeout
-            ),
-            _ => false,
+        #[cfg(feature = "client")]
+        {
+            match self {
+                SDKError::HttpError(e) => e.is_timeout() || e.is_request(),
+                SDKError::ApiError(resp) => resp.is_retryable(),
+                SDKError::WebsocketError(e) => matches!(
+                    e.as_ref(),
+                    WSErrors::WsConnectionError(_)
+                        | WSErrors::WsStreamEnded
+                        | WSErrors::WsConnectionTimeout
+                ),
+                _ => false,
+            }
+        }
+        #[cfg(not(feature = "client"))]
+        {
+            false
         }
     }
 
     /// If this is an API error, returns the structured response.
+    #[cfg(feature = "client")]
+    #[must_use]
     pub fn api_error(&self) -> Option<&ApiErrorResponse> {
         match self {
             SDKError::ApiError(resp) => Some(resp.as_ref()),
@@ -225,6 +237,7 @@ impl SDKError {
 
 pub type SDKResult<T, E = SDKError> = Result<T, E>;
 
+#[cfg(feature = "client")]
 impl From<progenitor_client::Error<ApiErrorResponse>> for SDKError {
     fn from(err: progenitor_client::Error<ApiErrorResponse>) -> Self {
         match err {
@@ -260,11 +273,12 @@ impl From<progenitor_client::Error<ApiErrorResponse>> for SDKError {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "client"))]
 mod tests {
     use progenitor_client::Error as ResponseError;
     use serde_json::json;
 
+    use crate::auth::RestAuth;
     use crate::generated::Client;
 
     use wiremock::matchers::{method, path};
@@ -281,7 +295,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let client = crate::generated::Client::new(&server.uri());
+        let client = crate::generated::Client::new(&server.uri(), RestAuth::default());
         let result = client
             .submit_tx(&crate::generated::types::SubmitTxRequest {
                 body: "dGVzdA==".into(),
@@ -295,9 +309,14 @@ mod tests {
     async fn generated_response_arms_preserve_explicit_statuses_and_range_edges() {
         for (endpoint, status, typed) in [
             ("/api/v1/account", 400, true),
+            ("/api/v1/account", 401, true),
+            ("/api/v1/account", 404, true),
+            ("/api/v1/account", 429, true),
             ("/api/v1/account", 500, true),
             ("/api/v1/account", 502, true),
-            ("/api/v1/account", 401, false),
+            ("/api/v1/account", 503, true),
+            ("/api/v1/account", 399, false),
+            ("/api/v1/account", 600, false),
             ("/fapi/v1/ping", 400, true),
             ("/fapi/v1/ping", 499, true),
             ("/fapi/v1/ping", 500, true),
@@ -313,7 +332,7 @@ mod tests {
                 })))
                 .mount(&server)
                 .await;
-            let client = Client::new(&server.uri());
+            let client = Client::new(&server.uri(), RestAuth::default());
             let error = if endpoint == "/api/v1/account" {
                 client.account("test-address").await.unwrap_err()
             } else {
@@ -391,7 +410,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let client = crate::generated::Client::new(&server.uri());
+        let client = crate::generated::Client::new(&server.uri(), RestAuth::default());
         let result = client
             .submit_tx(&crate::generated::types::SubmitTxRequest {
                 body: "dGVzdA==".into(),

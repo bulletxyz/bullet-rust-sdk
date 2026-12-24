@@ -1,6 +1,9 @@
+#[cfg(feature = "full")]
 use std::ops::Neg;
+use std::str::FromStr;
 
 use rust_decimal::Decimal;
+#[cfg(feature = "full")]
 use rust_decimal::prelude::*;
 use wasm_bindgen::prelude::*;
 
@@ -14,9 +17,11 @@ use crate::errors::WasmResult;
 /// ```js
 /// const total = price.mul(quantity).add(fee).round(2);
 /// ```
+#[cfg(feature = "full")]
 #[wasm_bindgen(js_name = "Decimal")]
 pub struct WasmDecimal(pub(crate) Decimal);
 
+#[cfg(feature = "full")]
 #[wasm_bindgen(js_class = "Decimal")]
 impl WasmDecimal {
     /// Parse a decimal from a string (e.g. `"1.23456"`).
@@ -250,4 +255,16 @@ impl WasmDecimal {
     pub fn mantissa(&self) -> i128 {
         self.0.mantissa()
     }
+}
+
+/// Multiply two decimal strings using `rust_decimal::Decimal::checked_mul`.
+/// Returns `undefined` on overflow.
+/// @param {string} a - First decimal string.
+/// @param {string} b - Second decimal string.
+/// @returns {string | undefined}
+#[wasm_bindgen(js_name = checkedMulDecimal)]
+pub fn checked_mul_decimal(a: &str, b: &str) -> WasmResult<Option<String>> {
+    let lhs = Decimal::from_str(a)?;
+    let rhs = Decimal::from_str(b)?;
+    Ok(lhs.checked_mul(rhs).map(|v| v.to_string()))
 }

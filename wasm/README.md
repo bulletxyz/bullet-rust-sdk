@@ -16,7 +16,7 @@ npm install @bulletxyz/sdk-wasm
 ## Quick Start
 
 ```typescript
-import { Client, Keypair, Transaction, User, NewOrderArgs, Side, OrderType } from '@bulletxyz/sdk-wasm';
+import { Client, Keypair, Transaction, User } from '@bulletxyz/sdk-wasm';
 
 const keypair = Keypair.fromHex('your-private-key');
 const client = await Client.builder()
@@ -26,9 +26,12 @@ const client = await Client.builder()
 
 const marketId = client.marketId('BTC-USD');
 if (marketId === undefined) throw new Error('unknown market');
-const order = new NewOrderArgs('50000.0', '0.1', Side.Bid, OrderType.Limit, false);
 const response = await Transaction.builder()
-    .callMessage(User.placeOrders(marketId, [order], false))
+    .callMessage(User.placeOrders({
+        marketId,
+        orders: [{ price: '50000.0', size: '0.1', side: 'Bid', orderType: 'Limit', reduceOnly: false }],
+        replace: false,
+    }))
     .send(client);
 ```
 
@@ -38,30 +41,33 @@ spot and perpetual trading rules; `client.exchangeInfo()` lists futures only.
 
 ### Degen trading
 
-Use the typed `DegenAction` factories to open or close a degen position. The
-action is passed directly into the generated call message without JSON
-serialization.
+Use the discriminated `DegenAction` union to open or close a degen position. The
+action is passed directly into the generated call message as a plain object.
 
-`open` queues an open against the market's degen vault: `Side.Bid` opens a long
-and `Side.Ask` opens a short. It fills at the Degen price of a later run, never
+`{ type: 'open', ... }` queues an open against the market's degen vault: `'Bid'` opens a long
+and `'Ask'` opens a short. It fills at the Degen price of a later run, never
 through the orderbook, so no price is given. The size must be non-zero and
 aligned to the market's lot size. `amountToTransfer` is the margin, at least
 1 USDC, taken from the cross balance when the open is queued and returned if the
-entry expires unfilled. `close` queues a close that settles at the Degen price
+entry expires unfilled. `{ type: 'close' }` queues a close that settles at the Degen price
 of a later run; it is rejected until the minimum hold (`degenConfig()`) is over.
 
 Follow the queue and the position with `degenPositions(address)` and the Degen
 WebSocket topics below.
 
 ```typescript
-import { DegenAction, Side, User } from '@bulletxyz/sdk-wasm';
+import { User } from '@bulletxyz/sdk-wasm';
 
-const open = User.degenTrade(
-    7,
-    DegenAction.open('5', Side.Bid, '10'),
-);
+const open = User.degenTrade({
+    marketId: 7,
+    action: { type: 'open', size: '5', side: 'Bid', amountToTransfer: '10' },
+});
 
-const close = User.degenTrade(7, DegenAction.close(), 2);
+const close = User.degenTrade({
+    marketId: 7,
+    action: { type: 'close' },
+    subAccountIndex: 2,
+});
 ```
 
 ## API Reference
@@ -78,10 +84,54 @@ server schema at connection. `.userActions(['PlaceOrders', 'CancelOrders'])`
 limits validation to those user actions and rejects other actions before signing.
 Builder settings supply signing defaults; transaction builders can override them.
 
+Use `.endpoint(url)` to target an alternate host while keeping the network's
+auth domain (for example `Client.builder().network(Network.Mainnet).endpoint('https://tradingapi-algo.bullet.xyz').keypair(keypair).build()`).
+When a keypair is configured, REST requests automatically attach a cached
+`Authorization: Bullet ...` header that refreshes before expiry; `client.authHeader()`
+exposes the current value. Native Rust WebSockets attach it on connect and reconnect;
+browser WebSockets cannot send custom upgrade headers.
+
+When trading with a delegate keypair, pass `.masterAddress(address)` so
+`client.accountAddress()` and account read helpers (`myOpenOrders`, `myAccount`,
+`myBalances`, `myPositionRisk`, `myUserTrades`) target the master account.
+If `masterAddress` is unset, `await client.resolveAccountAddress()` queries
+`GET /api/v1/delegateOf` for the signer and falls back to the signer address when
+it is not a delegate.
+
+`client.symbols()`, `client.symbolInfo(symbol)`, and `client.symbolInfoById(marketId)`
+include `Decimal` filter getters: `tickSize`, `minPrice`, `maxPrice`, `stepSize`,
+`minQty`, and `maxQty` (`undefined` when absent or unbounded/`0` in the raw filter).
+
+### Slim offline subpath (`@bulletxyz/sdk-wasm/tx`)
+
+Browser apps that already talk to the Trading API via `fetch` can import
+`@bulletxyz/sdk-wasm/tx` instead of the full package. It omits `Client`, `Keypair`,
+WebSockets, `Decimal`, and non-user/vault action groups while keeping all protocol,
+schema validation, Solana encoding, memo, and vault logic in Rust; the TypeScript wrapper handles HTTP and receipt parsing.
+
+```typescript
+import { createTxClient, User } from '@bulletxyz/sdk-wasm/tx';
+
+// Automatically runs single-flight WASM initialization in the browser.
+const txClient = await createTxClient({
+    baseUrl: 'https://tradingapi.bullet.xyz',
+    userActions: ['PlaceOrders', 'CancelOrders'],
+});
+
+const prepared = txClient.prepareTransaction(User.placeOrders({
+    marketId: 0,
+    orders: [{ price: '50000.0', size: '0.1', side: 'Bid', orderType: 'Limit', reduceOnly: false }],
+    replace: false,
+}));
+const signature = await wallet.signMessage(prepared.messageBytes);
+const body = prepared.encodeOffchain(signature, wallet.publicKey.toBytes());
+const receipt = await txClient.submitOffchainBody(body);
+```
+
 ### Errors
 
 Fallible WASM calls throw `BulletSdkError`, a JavaScript `Error` subclass with
-parseable SDK metadata.
+standard `cause` forwarding, `err.is(kind)` type narrowing, and parseable SDK metadata.
 
 ```typescript
 import { BulletSdkError } from '@bulletxyz/sdk-wasm';
@@ -276,32 +326,41 @@ The signable bytes can also be produced without assembling a transaction:
 
 Use `Keypair.generate()`, `Keypair.fromHex(secret)` or `Keypair.fromBytes(bytes)`.
 The secret is 32 bytes; `publicKey()` returns the 32-byte Ed25519 public key and
-`sign(bytes)` returns a 64-byte signature.
+`sign(bytes)` returns a 64-byte signature. `authToken(network, expiresAtSecs)` and
+`authHeader(network, expiresAtSecs)` mint short-lived `Authorization: Bullet ...`
+tokens for authenticated REST and WebSocket requests (`expiresAtSecs` is a `bigint`
+Unix timestamp in seconds).
 
 ### CallMessage Factories
 
 Generated namespaces (`User`, `Public`, `Keeper`, `Vault`, `Admin`, `Warp`)
-construct call messages. Permissionless actions still require a signed transaction.
-Use the installed TypeScript declarations for factory signatures.
+construct call messages from plain camelCase TypeScript objects and string
+literal union enums (`'Bid' | 'Ask'`, `'Limit' | 'PostOnly' | ...`). Unknown
+keys on plain-object arguments (including nested arg structs and `DegenAction`)
+are rejected at runtime with `BulletSdkError` (`kind: 'validation'`).
+Permissionless actions still require a signed transaction. Use the installed
+TypeScript declarations for factory interfaces.
 
 `degen_queue` buckets identify protocol credit events; they cannot be used as transfer or bridge destinations.
 
-Use `User.transfer` for balance movement. `TransferEndpoint` takes a JSON-encoded
-balance bucket and an optional sub-account index:
+Use `User.transfer` for balance movement. `from` and `to` are plain objects
+with a discriminated `balance` bucket and optional `subAccountIndex`:
 
 ```typescript
-import { TransferEndpoint, User } from '@bulletxyz/sdk-wasm';
+import { User } from '@bulletxyz/sdk-wasm';
 
-const deposit = User.transfer(
-    new TransferEndpoint(JSON.stringify('bank')),
-    new TransferEndpoint(JSON.stringify('cross')),
-    0, '1000.0', '',
-);
+const deposit = User.transfer({
+    from: { balance: { type: 'bank' } },
+    to: { balance: { type: 'cross' } },
+    assetId: 0,
+    amount: '1000.0',
+    memo: '',
+});
 ```
 
 `User.transfer` from your master `cross` to a vault's master `cross` is also how
-you deposit into a vault — pass the vault's address as the trailing destination
-argument. It mints shares at the vault's NAV and charges no fee.
+you deposit into a vault — pass the vault's address in `toAddress`. It mints
+shares at the vault's NAV and charges no fee.
 
 The older `User.deposit`, `User.withdraw`, `User.createSubAccount`,
 `User.depositToVault` and `User.cancelQueuedWithdrawal` factories remain for
@@ -327,15 +386,15 @@ for (const delegate of config.delegates) {
 [`examples/node/create_vault.ts`](../examples/node/create_vault.ts) for a runnable
 vault example.
 
-`User.cancelQueuedWithdrawalV1(vault, withdrawalTimestamp?)` cancels the queued
+`User.cancelQueuedWithdrawalV1({ vaultAddress, withdrawalTimestamp? })` cancels the queued
 withdrawal whose `timestamp` (from `queuedWithdrawals` on `vault`/`vaults`)
 matches, or all of the sender's queued withdrawals from the vault when the
 timestamp is omitted.
 
 `deriveSubAccountAddress(master, index)` computes a sub-account's address from
 its master address and index (`0-31`). A transfer into a sub-account creates it;
-pass the index to the destination `TransferEndpoint`. To trade there, pass the
-index as the trailing `sub_account_index` argument on order/cancel factories.
+pass `subAccountIndex` on the destination `to` endpoint. To trade there, pass
+`subAccountIndex` on order/cancel factories.
 Use the derived address for reads such as `client.accountInfo(sub)`.
 Out-of-range indices throw.
 
@@ -383,16 +442,17 @@ await ws.subscribe([
     Topic.aggTrade('BTC-USD'),
     Topic.depth('ETH-USD', OrderbookDepth.D10),
     Topic.bookTicker('SOL-USD'),
+    Topic.markPrice('BTC-USD'),
     Topic.degenResults('BTC-USD'),
     Topic.degenPrice('BTC-USD'),
-    Topic.kline('BTC-USD', KlineInterval.H1),
     Topic.userDegenPositions('account-address'),
-    Topic.allTickers(),
 ]);
 
 // Receive messages
 const msg = await ws.recv();
-if (msg.type === 'degenPositionsChanged') {
+if (msg.type === 'orderResult') {
+    console.log(msg.data.e, msg.data.results);
+} else if (msg.type === 'degenPositionsChanged') {
     // Queue, fill, expiry, or settlement changed the live snapshot.
     const snapshot = await client.degenPositions('account-address');
     console.log(snapshot.positions);
@@ -405,52 +465,48 @@ if (msg.type === 'degenPositionsChanged') {
     console.log(msg.data.symbol, msg.data.run, msg.data.price);
 }
 
-// Submit orders via WebSocket
+// Submit orders via WebSocket (`SUBMIT`)
 const tx = Transaction.builder()
-    .callMessage(User.placeOrders(0, [order], false))
+    .callMessage(User.placeOrders({
+        marketId: 0,
+        orders: [{ price: '50000.0', size: '0.1', side: 'Bid', orderType: 'Limit', reduceOnly: false }],
+        replace: false,
+    }))
     .signer(keypair)
     .build(client);
 
-await ws.orderPlace(tx.toBase64());
+await ws.submitTx(tx);
 ```
+
+> **Breaking change (0.1.0):** Order RPC acknowledgements for both `SUBMIT` and legacy `ORDER.*`
+> methods (`orderPlace`, `orderCancel`, `orderAmend`, `orderCancelAll`) now emit
+> `msg.type === 'orderResult'` instead of `'orderPlace'` / `'orderCancel'` / `'orderAmend'` /
+> `'orderCancelAll'`. Inspect `msg.data.e` for the specific action or method tag.
 
 ### Managed WebSocket (auto-reconnect)
 
 For long-running bots, prefer `connectWsManaged` — it handles reconnection with
-exponential backoff and replays your subscriptions automatically. Sends are queued;
-acknowledgements arrive as `message` events. Calls throw when the command queue
-is full or the background task has stopped.
-
-Protocol ping/pong keeps the raw socket alive but does not reset managed idle
-detection. For quiet subscriptions, send application pings, catch timer errors,
-and clear the interval when the receive loop ends. Pass a `ManagedWsConfig` to
-customize reconnect and idle settings; its parameters are in the type declarations:
+exponential backoff, replays your subscriptions automatically, and sends an
+application-level heartbeat ping after 25s of silence (override with
+`heartbeatIntervalMs` in `ManagedWsConfig`, or pass `0n` to disable). Sends are
+queued; acknowledgements arrive as `message` events. Calls throw when the
+command queue is full or the background task has stopped.
 
 ```typescript
 const ws = await client.connectWsManaged();
 
 ws.subscribe([Topic.depth('BTC-USD', OrderbookDepth.D20)]);
 
-const keepalive = setInterval(() => {
-    try {
-        ws.ping();
-    } catch (err) {
-        console.error('keepalive ping failed:', err);
+while (true) {
+    const evt = await ws.recv();
+    if (!evt) break;
+    switch (evt.type) {
+        case 'message':       handleMessage(evt.message); break;
+        case 'reconnecting':  console.log('reconnecting...'); break;
+        case 'reconnected':   reconcileState(); break;
+        case 'lagged':        console.warn(`dropped ${evt.dropped} events`); reconcileState(); break;
+        case 'disconnected':  console.error(evt.reason); return;
     }
-}, 30_000);
-
-try {
-    while (true) {
-        const evt = await ws.recv();
-        if (!evt) break;
-        switch (evt.type) {
-            case 'message':       handleMessage(evt.message); break;
-            case 'reconnecting':  console.log('reconnecting...'); break;
-            case 'disconnected':  console.error(evt.reason); return;
-        }
-    }
-} finally {
-    clearInterval(keepalive);
 }
 ```
 

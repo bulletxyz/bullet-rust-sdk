@@ -24,48 +24,38 @@ build-release:
       //libs/bullet-rust-sdk/rust:rust \
       //libs/bullet-rust-sdk/wasm:lib
 
-# Build the WASM package (web target + Node.js wrapper)
+# Build the WASM package (web target + compiled TypeScript entrypoints)
 build-wasm:
     rm -rf wasm/pkg
+    # Optimize the whole dependency graph for WASM size without affecting native release builds.
+    CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
+    CARGO_PROFILE_RELEASE_LTO=true \
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+    CARGO_PROFILE_RELEASE_STRIP=true \
+    CARGO_PROFILE_RELEASE_PANIC=abort \
     wasm-pack build wasm --target web --out-dir pkg -- --locked
-    # Remove wasm-pack generated package.json and .gitignore that interfere with npm install --install-links
-    rm -f wasm/pkg/.gitignore wasm/pkg/package.json
-    # Copy JS error class used by Rust wasm-bindgen imports and package exports
-    cp wasm/js/bullet-sdk-error.js wasm/pkg/bullet-sdk-error.js
-    cp wasm/js/bullet-sdk-error.d.ts wasm/pkg/bullet-sdk-error.d.ts
-    # Copy the real README into pkg/ (wasm-pack generates a stub from Cargo.toml description)
-    cp wasm/README.md wasm/pkg/README.md
-    # Generate Node.js auto-init wrapper (uses web target's initSync)
-    printf '%s\n' \
-        'import { readFileSync } from "node:fs";' \
-        'import { initSync } from "./bullet_rust_sdk_wasm.js";' \
-        'const wasm = readFileSync(new URL("./bullet_rust_sdk_wasm_bg.wasm", import.meta.url));' \
-        'initSync({ module: wasm });' \
-        'export { BulletSdkError } from "./bullet-sdk-error.js";' \
-        'export * from "./bullet_rust_sdk_wasm.js";' \
-        > wasm/pkg/node.js
-    # Generate type re-exports
-    printf '%s\n' \
-        'export { BulletSdkError } from "./bullet-sdk-error.js";' \
-        'export type { BulletSdkErrorDetails, BulletSdkErrorDetailsByKind, BulletSdkErrorKind, BulletSdkErrorOptions, BulletSdkErrorStatus, JsonValue } from "./bullet-sdk-error.js";' \
-        'export * from "./bullet_rust_sdk_wasm.js";' \
-        > wasm/pkg/node.d.ts
-    # Generate browser/default package wrapper
-    printf '%s\n' \
-        'export { BulletSdkError } from "./bullet-sdk-error.js";' \
-        'export * from "./bullet_rust_sdk_wasm.js";' \
-        'export { default } from "./bullet_rust_sdk_wasm.js";' \
-        > wasm/pkg/index.js
-    printf '%s\n' \
-        'export { BulletSdkError } from "./bullet-sdk-error.js";' \
-        'export type { BulletSdkErrorDetails, BulletSdkErrorDetailsByKind, BulletSdkErrorKind, BulletSdkErrorOptions, BulletSdkErrorStatus, JsonValue } from "./bullet-sdk-error.js";' \
-        'export * from "./bullet_rust_sdk_wasm.js";' \
-        'export { default } from "./bullet_rust_sdk_wasm.js";' \
-        > wasm/pkg/index.d.ts
+    # Remove wasm-pack generated package.json, .gitignore, and stub README.
+    rm -f wasm/pkg/.gitignore wasm/pkg/package.json wasm/pkg/README.md
+    if [ ! -x wasm/node_modules/.bin/tsc ]; then cd wasm && corepack pnpm install --frozen-lockfile; fi
+    cd wasm && corepack pnpm exec tsc -p tsconfig.pkg.json
+    just build-wasm-tx
+
+# Build the slim offline transaction-only WASM subpath (@bulletxyz/sdk-wasm/tx)
+build-wasm-tx:
+    rm -rf wasm/pkg-tx
+    CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
+    CARGO_PROFILE_RELEASE_LTO=true \
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+    CARGO_PROFILE_RELEASE_STRIP=true \
+    CARGO_PROFILE_RELEASE_PANIC=abort \
+    wasm-pack build wasm --target web --out-dir pkg-tx -- --locked --no-default-features
+    rm -f wasm/pkg-tx/.gitignore wasm/pkg-tx/package.json wasm/pkg-tx/README.md
+    if [ ! -x wasm/node_modules/.bin/tsc ]; then cd wasm && corepack pnpm install --frozen-lockfile; fi
+    cd wasm && corepack pnpm exec tsc -p tsconfig.tx.json
 
 # Remove generated WASM build artifacts
 clean-wasm:
-    rm -rf wasm/pkg
+    rm -rf wasm/pkg wasm/pkg-tx
 
 # ── Test ──────────────────────────────────────────────────────────────────────
 
@@ -86,6 +76,11 @@ test-integration endpoint="https://tradingapi.bullet.xyz":
       test //libs/bullet-rust-sdk/rust:integration_tests \
       --test_env=BULLET_API_ENDPOINT
 
+# Typecheck WASM wrappers and tests (requires build-wasm first)
+typecheck-wasm:
+    if [ ! -x wasm/node_modules/.bin/tsc ]; then cd wasm && corepack pnpm install --frozen-lockfile; fi
+    cd wasm && corepack pnpm run typecheck
+
 # Run WASM Vitest tests (requires build-wasm first)
 test-wasm:
     if [ ! -x wasm/node_modules/.bin/vitest ]; then cd wasm && corepack pnpm install --frozen-lockfile; fi
@@ -95,6 +90,10 @@ test-wasm:
 test-all: test test-doc test-wasm
 
 # ── Lint ──────────────────────────────────────────────────────────────────────
+
+# Check for unused Cargo dependencies and stale ignores
+shear:
+    cargo shear -p bullet-rust-sdk -p bullet-rust-sdk-wasm
 
 # Run clippy lints
 lint:
@@ -164,6 +163,9 @@ ci:
     step "Rust: format check"
     just fmt-check
 
+    step "Rust: unused dependencies"
+    just shear
+
     step "Rust: clippy"
     just lint
 
@@ -176,7 +178,10 @@ ci:
     step "WASM: build"
     just build-wasm
 
-    step "WASM: Jest tests"
+    step "WASM: TypeScript typecheck"
+    just typecheck-wasm
+
+    step "WASM: Vitest tests"
     just test-wasm
 
     step "Examples: install"

@@ -13,7 +13,7 @@ use wasm_bindgen::prelude::*;
 /// @returns {string} The base58-encoded vault address.
 /// @example
 /// const vault = deriveVaultAddress("My Vault");
-/// await client.sendCallMessage(Vault.delegateVaultUserV1(vault, delegate, "bot", 0));
+/// await client.sendCallMessage(Vault.delegateVaultUserV1({ vaultAddress: vault, delegate, name: "bot", flags: 0 }));
 #[wasm_bindgen(js_name = deriveVaultAddress)]
 pub fn derive_vault_address(name: &str) -> String {
     bullet_rust_sdk::derive_vault_address(name)

@@ -11,17 +11,15 @@
 
 import {
   Keypair,
-  NewOrderArgs,
-  OrderType,
   Public,
   RuntimeCall,
-  Side,
   SignedTransaction,
   SolanaOffchainTransaction,
   Transaction,
   User,
   Warp,
 } from "../pkg/node";
+import type { NewOrderArgs } from "../pkg/node";
 import { connectForUserActions } from "./helpers";
 
 // ── Transaction.builder() pattern ────────────────────────────────────────────
@@ -47,13 +45,19 @@ describe("Transaction.builder()", () => {
     expect(b64.length).toBeGreaterThan(0);
   });
 
-  test("build signed tx from User.placeOrders with typed wrappers", async () => {
+  test("build signed tx from User.placeOrders with plain objects", async () => {
     const client = await connectForUserActions(["PlaceOrders"]);
     const keypair = Keypair.generate();
 
-    const order = new NewOrderArgs("50000.0", "0.1", Side.Bid, OrderType.Limit, false);
+    const order: NewOrderArgs = {
+      price: "50000.0",
+      size: "0.1",
+      side: "Bid",
+      orderType: "Limit",
+      reduceOnly: false,
+    };
     const tx = Transaction.builder()
-      .callMessage(User.placeOrders(0, [order], false))
+      .callMessage(User.placeOrders({ marketId: 0, orders: [order], replace: false }))
       .maxFee(10_000_000n)
       .signer(keypair)
       .build(client);
@@ -96,7 +100,7 @@ describe("Transaction.builder()", () => {
 
     expect(() => {
       Transaction.builder()
-        .callMessage(Public.applyFunding([]))
+        .callMessage(Public.applyFunding({ addresses: [] }))
         .maxFee(10_000_000n)
         .signer(keypair)
         .build(client);
@@ -206,7 +210,13 @@ describe("external signing", () => {
     const delegate = "11111111111111111111111111111111";
 
     const unsigned = Transaction.builder()
-      .callMessage(User.delegateUserV2(delegate, "session", 7, 2, 1_700_000_000_000_000n))
+      .callMessage(User.delegateUserV2({
+        delegate,
+        name: "session",
+        flags: 7,
+        subAccountIndex: 2,
+        expiresAt: 1_700_000_000_000_000n,
+      }))
       .maxFee(10_000_000n)
       .window(42n)
       .buildUnsigned(client);
@@ -233,7 +243,7 @@ describe("external signing", () => {
     const delegate = "11111111111111111111111111111111";
 
     const unsigned = Transaction.builder()
-      .callMessage(User.revokeDelegationV1(delegate, 2))
+      .callMessage(User.revokeDelegationV1({ delegate, subAccountIndex: 2 }))
       .maxFee(10_000_000n)
       .window(42n)
       .buildUnsigned(client);

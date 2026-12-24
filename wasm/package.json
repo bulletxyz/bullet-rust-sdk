@@ -1,6 +1,6 @@
 {
   "name": "@bulletxyz/sdk-wasm",
-  "version": "0.0.53",
+  "version": "0.1.0",
   "description": "WebAssembly bindings for the Bullet trading SDK — works in Node.js, browsers, and Deno",
   "author": "Bullet.xyz",
   "license": "MIT",
@@ -20,6 +20,9 @@
     "dex"
   ],
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "packageManager": "pnpm@11.28.11",
   "scripts": {
     "test": "vitest run",
@@ -40,17 +43,38 @@
         "types": "./pkg/node.d.ts",
         "default": "./pkg/node.js"
       },
+      "browser": {
+        "types": "./pkg/index.d.ts",
+        "default": "./pkg/index.js"
+      },
       "default": {
         "types": "./pkg/index.d.ts",
         "default": "./pkg/index.js"
       }
-    }
+    },
+    "./tx": {
+      "node": {
+        "types": "./pkg-tx/tx-node.d.ts",
+        "default": "./pkg-tx/tx-node.js"
+      },
+      "browser": {
+        "types": "./pkg-tx/tx-index.d.ts",
+        "default": "./pkg-tx/tx-index.js"
+      },
+      "default": {
+        "types": "./pkg-tx/tx-index.d.ts",
+        "default": "./pkg-tx/tx-index.js"
+      }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "pkg/",
+    "pkg-tx/",
     "README.md"
   ],
   "sideEffects": [
-    "./pkg/node.js"
+    "./pkg/node.js",
+    "./pkg-tx/tx-node.js"
   ]
 }

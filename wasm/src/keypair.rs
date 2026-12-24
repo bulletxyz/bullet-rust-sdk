@@ -67,4 +67,22 @@ impl WasmKeypair {
     pub fn sign(&self, message: &[u8]) -> Vec<u8> {
         self.inner.sign(message)
     }
+
+    /// Mint a short-lived self-signed API auth token (`<address>.<exp_unix_secs>.<sig_b64url>`).
+    /// @param {string} network - Target network (`"mainnet"` or `"testnet"`).
+    /// @param {bigint} expiresAtSecs - Token expiry as a Unix timestamp in seconds.
+    /// @returns {string}
+    #[wasm_bindgen(js_name = authToken)]
+    pub fn auth_token(&self, network: &str, expires_at_secs: i64) -> String {
+        self.inner.auth_token(network, expires_at_secs)
+    }
+
+    /// Mint an `Authorization` header value (`Bullet <address>.<exp_unix_secs>.<sig_b64url>`).
+    /// @param {string} network - Target network (`"mainnet"` or `"testnet"`).
+    /// @param {bigint} expiresAtSecs - Token expiry as a Unix timestamp in seconds.
+    /// @returns {string}
+    #[wasm_bindgen(js_name = authHeader)]
+    pub fn auth_header(&self, network: &str, expires_at_secs: i64) -> String {
+        self.inner.auth_header(network, expires_at_secs)
+    }
 }

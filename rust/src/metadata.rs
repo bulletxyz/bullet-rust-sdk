@@ -3,8 +3,9 @@
 use std::collections::HashMap;
 
 use bullet_exchange_interface::types::MarketId;
+use rust_decimal::Decimal;
 
-use crate::generated::types::Symbol;
+use crate::generated::types::{Filter, Symbol};
 
 #[derive(Debug, Clone)]
 pub(crate) struct ExchangeMetadata {
@@ -30,20 +31,69 @@ pub struct SymbolInfo {
     pub price_precision: u8,
     /// Quantity decimal precision.
     pub quantity_precision: u8,
+    /// Minimum price increment from `PRICE_FILTER` (`None` when absent or `0`).
+    pub tick_size: Option<Decimal>,
+    /// Minimum valid order price from `PRICE_FILTER` (`None` when absent or unbounded/`0`).
+    pub min_price: Option<Decimal>,
+    /// Maximum valid order price from `PRICE_FILTER` (`None` when absent or unbounded/`0`).
+    pub max_price: Option<Decimal>,
+    /// Minimum quantity increment from `LOT_SIZE` (`None` when absent or `0`).
+    pub step_size: Option<Decimal>,
+    /// Minimum valid order quantity from `LOT_SIZE` (`None` when absent or `0`).
+    pub min_qty: Option<Decimal>,
+    /// Maximum valid order quantity from `LOT_SIZE` (`None` when absent or unbounded/`0`).
+    pub max_qty: Option<Decimal>,
+}
+
+fn positive_bound(value: Decimal) -> Option<Decimal> {
+    (value > Decimal::ZERO).then_some(value)
 }
 
 impl ExchangeMetadata {
     pub(crate) fn from_symbols(raw: &[Symbol]) -> Self {
         let symbols: Vec<SymbolInfo> = raw
             .iter()
-            .map(|s| SymbolInfo {
-                symbol: s.symbol.clone(),
-                market_id: MarketId(s.market_id),
-                status: s.status.clone(),
-                base_asset: s.base_asset.clone(),
-                quote_asset: s.quote_asset.clone(),
-                price_precision: s.price_precision,
-                quantity_precision: s.quantity_precision,
+            .map(|s| {
+                let (mut tick_size, mut min_price, mut max_price) = (None, None, None);
+                let (mut step_size, mut min_qty, mut max_qty) = (None, None, None);
+                for filter in &s.filters {
+                    match filter {
+                        Filter::PriceFilter {
+                            tick_size: tick,
+                            min_price: min,
+                            max_price: max,
+                        } => {
+                            tick_size = positive_bound(*tick);
+                            min_price = positive_bound(*min);
+                            max_price = positive_bound(*max);
+                        }
+                        Filter::LotSize {
+                            step_size: step,
+                            min_qty: min,
+                            max_qty: max,
+                        } => {
+                            step_size = positive_bound(*step);
+                            min_qty = positive_bound(*min);
+                            max_qty = positive_bound(*max);
+                        }
+                        _ => {}
+                    }
+                }
+                SymbolInfo {
+                    symbol: s.symbol.clone(),
+                    market_id: MarketId(s.market_id),
+                    status: s.status.clone(),
+                    base_asset: s.base_asset.clone(),
+                    quote_asset: s.quote_asset.clone(),
+                    price_precision: s.price_precision,
+                    quantity_precision: s.quantity_precision,
+                    tick_size,
+                    min_price,
+                    max_price,
+                    step_size,
+                    min_qty,
+                    max_qty,
+                }
             })
             .collect();
 
@@ -184,5 +234,65 @@ mod tests {
         let meta = ExchangeMetadata::from_symbols(&[]);
         assert!(meta.symbols().is_empty());
         assert_eq!(meta.market_id("BTC-USD"), None);
+    }
+
+    #[test]
+    fn extracts_price_and_lot_size_filters() {
+        let mut symbols = mock_symbols();
+        symbols[0].filters = vec![
+            Filter::PriceFilter {
+                tick_size: "0.5".parse().unwrap(),
+                min_price: "1".parse().unwrap(),
+                max_price: "1000000".parse().unwrap(),
+            },
+            Filter::LotSize {
+                step_size: "0.001".parse().unwrap(),
+                min_qty: "0.001".parse().unwrap(),
+                max_qty: "500".parse().unwrap(),
+            },
+        ];
+        symbols[1].filters = vec![
+            Filter::PriceFilter {
+                tick_size: "0.01".parse().unwrap(),
+                min_price: "0".parse().unwrap(),
+                max_price: "0".parse().unwrap(),
+            },
+            Filter::LotSize {
+                step_size: "0.1".parse().unwrap(),
+                min_qty: "0.1".parse().unwrap(),
+                max_qty: "0".parse().unwrap(),
+            },
+        ];
+        let meta = ExchangeMetadata::from_symbols(&symbols);
+
+        let btc = meta.symbol_info_by_name("BTC-USD").unwrap();
+        assert_eq!(btc.tick_size, Some("0.5".parse().unwrap()));
+        assert_eq!(btc.min_price, Some("1".parse().unwrap()));
+        assert_eq!(btc.max_price, Some("1000000".parse().unwrap()));
+        assert_eq!(btc.step_size, Some("0.001".parse().unwrap()));
+        assert_eq!(btc.min_qty, Some("0.001".parse().unwrap()));
+        assert_eq!(btc.max_qty, Some("500".parse().unwrap()));
+
+        let eth = meta.symbol_info_by_name("ETH-USD").unwrap();
+        assert_eq!(eth.tick_size, Some("0.01".parse().unwrap()));
+        assert_eq!(eth.min_price, None);
+        assert_eq!(eth.max_price, None);
+        assert_eq!(eth.step_size, Some("0.1".parse().unwrap()));
+        assert_eq!(eth.min_qty, Some("0.1".parse().unwrap()));
+        assert_eq!(eth.max_qty, None);
+
+        let absent = ExchangeMetadata::from_symbols(&mock_symbols());
+        let btc = absent.symbol_info_by_name("BTC-USD").unwrap();
+        assert_eq!(
+            (
+                btc.tick_size,
+                btc.min_price,
+                btc.max_price,
+                btc.step_size,
+                btc.min_qty,
+                btc.max_qty
+            ),
+            (None, None, None, None, None, None)
+        );
     }
 }

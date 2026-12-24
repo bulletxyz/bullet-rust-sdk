@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 ///
 /// Duplicates the exchange crate's `generate_address_with_seed` (not in
 /// `bullet-exchange-interface`); a golden-vector test keeps them in sync.
+#[must_use]
 pub fn derive_vault_address(name: &str) -> String {
     let hash: [u8; 32] = Sha256::digest(name.as_bytes()).into();
     Address(hash).to_string()

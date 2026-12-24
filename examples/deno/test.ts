@@ -6,9 +6,6 @@ import init, {
   Client,
   Keypair,
   User,
-  NewOrderArgs,
-  Side,
-  OrderType,
   Transaction,
 } from "@bulletxyz/sdk-wasm";
 
@@ -50,14 +47,17 @@ Deno.test("REST API — fetches ticker price", async () => {
 Deno.test("Transaction — constructs and signs via builder", async () => {
   const client = await connectForUserActions(["PlaceOrders"]);
 
-  const order = new NewOrderArgs(
-    "50000.0",
-    "0.01",
-    Side.Bid,
-    OrderType.Limit,
-    false,
-  );
-  const callMsg = User.placeOrders(0, [order], false);
+  const callMsg = User.placeOrders({
+    marketId: 0,
+    orders: [{
+      price: "50000.0",
+      size: "0.01",
+      side: "Bid",
+      orderType: "Limit",
+      reduceOnly: false,
+    }],
+    replace: false,
+  });
 
   const kp = Keypair.generate();
   const tx = Transaction.builder()
@@ -78,5 +78,5 @@ Deno.test("Keypair — hex round-trip", () => {
 });
 
 Deno.test("Validation — rejects invalid decimals", () => {
-  assertThrows(() => User.deposit(0, "not-a-number"));
+  assertThrows(() => User.deposit({ assetId: 0, amount: "not-a-number" }));
 });
