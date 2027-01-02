@@ -69,7 +69,7 @@ prettyplease = "0.3"
 
 [dev-dependencies]
 tokio = { version = "=1.53.3", features = ["rt", "macros", "io-std", "io-util", "net", "time"] }
-tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
+tracing-subscriber = { version = "=0.3.24", features = ["env-filter"] }
 wiremock = "=0.6.5"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
